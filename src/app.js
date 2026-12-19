@@ -484,7 +484,12 @@ async function triggerSmartScan(manual = false) {
   if (manual && appState.phase !== 'SCANNING') {
     cancelActiveCycle();
     setPhase('SCANNING', 'جاري التحليل...');
+    laser.startSonarLoop(() => appState.currentProximity, 1250);
   }
+
+  const scanCycle = appState.cycleId;
+  const scanStillValid = () =>
+    appState.cameraActive && scanCycle === appState.cycleId && appState.phase === 'SCANNING';
 
   appState.lastScanTime = Date.now();
   appState.sawMotionRecently = false;
@@ -503,8 +508,9 @@ async function triggerSmartScan(manual = false) {
       {
         maxAttempts: 3,
         baseDelayMs: 900,
-        shouldRetry: () => true,
+        shouldRetry: () => scanStillValid(),
         onRetry: async (err) => {
+          if (!scanStillValid()) return;
           const isNet = err?.code === 'NETWORK_ERROR' || navigator.onLine === false;
           if (isNet) {
             DOM.statusText.textContent = 'النت ضعيف، حاول تاني';
@@ -520,7 +526,7 @@ async function triggerSmartScan(manual = false) {
       }
     );
 
-    if (!result || appState.phase !== 'SCANNING') return;
+    if (!result || !scanStillValid()) return;
 
     if (!result.hasObject) {
       appState.currentProximity = 0.18;
@@ -545,6 +551,7 @@ async function triggerSmartScan(manual = false) {
 
     await handleDetectedObject(result, { isDemo: false });
   } catch (err) {
+    if (!appState.cameraActive || scanCycle !== appState.cycleId) return;
     appState.currentProximity = 0.18;
     const isNet = err?.code === 'NETWORK_ERROR' || navigator.onLine === false;
     if (isNet) {

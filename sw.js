@@ -4,7 +4,7 @@
  * Never caches /api/* requests.
  */
 
-const CACHE_NAME = 'lamsat-noor-v6';
+const CACHE_NAME = 'lamsat-noor-v7';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -14,6 +14,7 @@ const APP_SHELL = [
   '/assets/icon.svg',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
+  '/assets/video-poster.jpg',
   '/src/app.js',
   '/src/laser-scanner-engine.js',
   '/src/vision-engine.js',
@@ -47,6 +48,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  // Never intercept video streaming (HTTP Range / 206 Partial Content)
+  if (url.pathname.startsWith('/video/')) return;
 
   event.respondWith(
     fetch(request)

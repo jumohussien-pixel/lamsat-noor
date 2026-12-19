@@ -1,7 +1,7 @@
 {
   "name": "lamsat-noor",
   "version": "2.0.0",
-  "description": "لمسة نور — تطبيق موبايل PWA بالليزر الناطق وذكاء Gemini Vision",
+  "description": "لمسة نور — تطبيق موبايل PWA بالليزر الناطق للأطفال المكفوفين وضعاف البصر",
   "private": true,
   "type": "module",
   "scripts": {

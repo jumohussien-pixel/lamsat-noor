@@ -21,6 +21,8 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.mp4': 'video/mp4',
   '.ico': 'image/x-icon',
 };
 
@@ -128,34 +130,92 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  fs.readFile(filePath, (err, data) => {
-    if (err) {
+  fs.stat(filePath, (statErr, stat) => {
+    if (statErr || !stat.isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
     }
+
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     const compressible = ['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg'].includes(ext);
+    const rangeHeader = req.headers.range;
 
-    if (compressible && data.length > 512 && acceptEncoding.includes('gzip')) {
-      const zipped = zlib.gzipSync(data, { level: 6 });
-      res.writeHead(200, {
+    // Streamed delivery with HTTP Range support (video seeking, Safari, large files)
+    if (ext === '.mp4' || rangeHeader || req.method === 'HEAD') {
+      const baseHeaders = {
         'Content-Type': contentType,
-        'Content-Encoding': 'gzip',
-        Vary: 'Accept-Encoding',
+        'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
-      });
-      res.end(zipped);
+      };
+
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+        res.end();
+        return;
+      }
+
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        let start = match && match[1] !== '' ? Number(match[1]) : NaN;
+        let end = match && match[2] !== '' ? Number(match[2]) : NaN;
+
+        if (match && Number.isNaN(start) && !Number.isNaN(end)) {
+          // Suffix range: last N bytes
+          start = Math.max(0, stat.size - end);
+          end = stat.size - 1;
+        } else if (match && !Number.isNaN(start) && Number.isNaN(end)) {
+          end = stat.size - 1;
+        }
+
+        if (!match || Number.isNaN(start) || Number.isNaN(end) || start > end || start >= stat.size) {
+          res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+
+        end = Math.min(end, stat.size - 1);
+        res.writeHead(206, {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': end - start + 1,
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+      fs.createReadStream(filePath).pipe(res);
       return;
     }
 
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Cache-Control': 'no-cache',
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+
+      if (compressible && data.length > 512 && acceptEncoding.includes('gzip')) {
+        const zipped = zlib.gzipSync(data, { level: 6 });
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Encoding': 'gzip',
+          Vary: 'Accept-Encoding',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(zipped);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-cache',
+      });
+      res.end(data);
     });
-    res.end(data);
   });
 });
 

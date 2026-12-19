@@ -19,7 +19,10 @@
       "**/.*",
       "**/node_modules/**",
       "agent_skills/coco-ssd/**",
-      "agent_skills/frontend-design/**"
+      "agent_skills/frontend-design/**",
+      "agent_skills/mobile-speed-stability/**",
+      "*.zip",
+      "dist/**"
     ],
     "headers": [
       {

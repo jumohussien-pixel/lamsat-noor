@@ -14,7 +14,7 @@
 
 - **📱 التطبيق المباشر على الموبايل (Live Mobile PWA):** **[https://lamsat-noor.web.app](https://lamsat-noor.web.app)**
 - **🎬 مشغل فيديو الشرح المباشر (يعمل بضغطة واحدة في المتصفح — `2:03` Full HD):** **[https://lamsat-noor.web.app/video.html](https://lamsat-noor.web.app/video.html)**
-- **📥 تحميل ملف الفيديو مباشرة (`4.5 MB` MP4):** **[https://lamsat-noor.web.app/video/lamsat-noor-demo-ar.mp4](https://lamsat-noor.web.app/video/lamsat-noor-demo-ar.mp4)** (أو من داخل المستودع: [`video/lamsat-noor-demo-ar.mp4`](./video/lamsat-noor-demo-ar.mp4))
+- **📥 تحميل ملف الفيديو مباشرة (`19.6 MB` MP4 — Full HD):** **[https://lamsat-noor.web.app/video/lamsat-noor-demo-ar.mp4](https://lamsat-noor.web.app/video/lamsat-noor-demo-ar.mp4)** (أو من داخل المستودع: [`video/lamsat-noor-demo-ar.mp4`](./video/lamsat-noor-demo-ar.mp4))
 
 > 💡 **أسهل طريقة لتشغيل الفيديو:** اضغط على **[https://lamsat-noor.web.app/video.html](https://lamsat-noor.web.app/video.html)** ليفتح مشغل الفيديو العربي التفاعلي فوراً مع إمكانية التنقل بين المشاهد الـ 8 بضغطة زر.
 
