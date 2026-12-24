@@ -61,7 +61,7 @@ export function saveAppState(partial) {
 
 /**
  * Retries an async operation up to maxAttempts times when network is weak
- * or Gemini does not respond, calling onRetry before each retry.
+ * or recognition does not respond, calling onRetry before each retry.
  */
 export async function retrySafely(fn, { maxAttempts = 3, baseDelayMs = 1200, shouldRetry, onRetry } = {}) {
   let lastError = null;
@@ -83,44 +83,65 @@ export async function retrySafely(fn, { maxAttempts = 3, baseDelayMs = 1200, sho
   throw lastError;
 }
 
+function isBenignRuntimeError(errOrMsg) {
+  const name = errOrMsg && typeof errOrMsg === 'object' ? String(errOrMsg.name || '') : '';
+  const msg =
+    errOrMsg && typeof errOrMsg === 'object'
+      ? String(errOrMsg.message || '')
+      : String(errOrMsg || '');
+
+  if (['AbortError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError'].includes(name)) {
+    return true;
+  }
+  if (/ResizeObserver loop|Script error\.?$|The play\(\) request was interrupted/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Installs global runtime crash protection and accidental mobile back-button protection.
- * If anything goes wrong or a child presses Back accidentally, the app safely returns
- * to the «لمسة نور» Home screen instead of closing or freezing.
+ * Only recovers on genuine unexpected app errors (never ejecting the user on benign browser events).
  */
-export function installAppSafetyGuards({ onRecoverHome, onWrongBackPress }) {
-  // 1. Catch any unexpected synchronous error
+export function installAppSafetyGuards({ onRecoverHome, onWrongBackPress, shouldInterceptBack }) {
+  let lastRecoverAt = 0;
+
+  const safeRecover = (kind) => {
+    const now = Date.now();
+    if (now - lastRecoverAt < 3000) return;
+    lastRecoverAt = now;
+    try {
+      if (onRecoverHome) onRecoverHome(kind);
+    } catch {
+      // never throw inside guard
+    }
+  };
+
+  // 1. Catch unexpected app runtime errors (ignore external script / benign browser notices)
   window.addEventListener('error', (event) => {
+    const err = event.error || event.message;
+    if (isBenignRuntimeError(err)) return;
+    if (event.filename && !event.filename.startsWith(window.location.origin)) return;
     event.preventDefault();
-    try {
-      if (onRecoverHome) onRecoverHome('error');
-    } catch {
-      // never throw inside guard
-    }
+    safeRecover('error');
   });
 
-  // 2. Catch any unhandled promise rejection
+  // 2. Catch genuine unhandled promise rejections (ignore benign media/abort rejections)
   window.addEventListener('unhandledrejection', (event) => {
-    event.preventDefault();
-    try {
-      if (onRecoverHome) onRecoverHome('rejection');
-    } catch {
-      // never throw inside guard
+    if (isBenignRuntimeError(event.reason)) {
+      event.preventDefault();
+      return;
     }
+    event.preventDefault();
+    safeRecover('rejection');
   });
 
-  // 3. Guard against accidental hardware/gesture Back press closing the mobile PWA
-  try {
-    window.history.replaceState({ lamsatNoor: 'guard' }, '');
-    window.history.pushState({ lamsatNoor: 'active' }, '');
-  } catch {
-    // ignore restricted history environments
-  }
-
+  // 3. Guard against accidental hardware/gesture Back press while inside the scanner screen
   window.addEventListener('popstate', () => {
     try {
-      window.history.pushState({ lamsatNoor: 'active' }, '');
-      if (onWrongBackPress) onWrongBackPress();
+      if (!shouldInterceptBack || shouldInterceptBack()) {
+        if (onWrongBackPress) onWrongBackPress();
+      }
     } catch {
       // ignore
     }

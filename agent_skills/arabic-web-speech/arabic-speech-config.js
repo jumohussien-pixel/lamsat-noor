@@ -1,6 +1,6 @@
 /**
- * NoorLaser - Modern Standard Arabic (الفصحى) Web Speech API Configuration
- * Prepares SpeechSynthesis (TTS) and SpeechRecognition (STT) for blind children & adults.
+ * لمسة نور — Modern Standard Arabic (الفصحى) Web Speech API Configuration
+ * Prepares SpeechSynthesis (TTS) and SpeechRecognition (STT) for blind & low-vision children.
  */
 
 export const ARABIC_SPEECH_CONFIG = {
@@ -11,11 +11,6 @@ export const ARABIC_SPEECH_CONFIG = {
   kidsVoice: {
     rate: 0.85, // Slow and clear for children
     pitch: 1.05,
-    volume: 1.0,
-  },
-  adultsVoice: {
-    rate: 1.0,
-    pitch: 1.0,
     volume: 1.0,
   },
   // Calm pause between spoken sentences
@@ -63,7 +58,7 @@ export function selectBestArabicVoice(voices = []) {
 export function normalizeArabicText(text = '') {
   return String(text)
     .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // Remove tashkeel & tatweel
-    .replace(/[أإآ]/g, 'ا')
+    .replace(/[أإآٱ]/g, 'ا')
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
     .replace(/ة/g, 'ه')

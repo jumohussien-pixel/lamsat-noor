@@ -7,6 +7,10 @@
       ".env",
       ".env.example",
       ".gitignore",
+      ".git/**",
+      "**/.git/**",
+      ".firebase/**",
+      "**/.firebase/**",
       "server.mjs",
       "src/gemini-vision-server.mjs",
       "package.json",
@@ -21,7 +25,9 @@
       "agent_skills/coco-ssd/**",
       "agent_skills/frontend-design/**",
       "agent_skills/mobile-speed-stability/**",
+      "agent_skills/arabic-web-speech/SKILL.md",
       "*.zip",
+      "*.pdf",
       "dist/**"
     ],
     "headers": [
@@ -48,7 +54,7 @@
         ]
       },
       {
-        "source": "**/*.@(js|css|svg|png)",
+        "source": "**/*.@(js|css|svg|png|jpg)",
         "headers": [
           {
             "key": "Cache-Control",

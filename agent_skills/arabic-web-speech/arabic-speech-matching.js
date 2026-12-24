@@ -23,14 +23,18 @@ export const COLOR_SPOKEN_VARIANTS = {
   gray: ['رمادي', 'رمادية', 'رصاصي', 'سكني', 'جراي'],
 };
 
-function stripPrefixes(word) {
-  if ((word.startsWith('وال') || word.startsWith('بال')) && word.length > 5) return word.slice(3);
-  if (word.startsWith('ال') && word.length > 4) return word.slice(2);
-  return word;
+function wordForms(word) {
+  const forms = [word];
+  if ((word.startsWith('وال') || word.startsWith('بال') || word.startsWith('فال') || word.startsWith('كال')) && word.length >= 5) {
+    forms.push(word.slice(3));
+  } else if (word.startsWith('ال') && word.length >= 4) {
+    forms.push(word.slice(2));
+  }
+  return forms;
 }
 
 export function tokenizeArabic(text) {
-  return normalizeArabicText(text).split(' ').filter(Boolean).map(stripPrefixes);
+  return normalizeArabicText(text).split(' ').filter(Boolean);
 }
 
 export function levenshtein(a, b) {
@@ -49,12 +53,19 @@ export function levenshtein(a, b) {
   return prev[b.length];
 }
 
-// Short words (3 letters) must match exactly; longer words tolerate small pronunciation slips
+// Short words (2-3 letters) must match exactly; longer words tolerate small pronunciation slips
 function wordsSimilar(spoken, target) {
-  if (spoken === target) return true;
-  if (Math.min(spoken.length, target.length) < 4) return false;
-  const d = levenshtein(spoken, target);
-  return d <= 1 || (Math.max(spoken.length, target.length) >= 7 && d <= 2);
+  const spokenForms = wordForms(spoken);
+  const targetForms = wordForms(target);
+  for (const sf of spokenForms) {
+    for (const tf of targetForms) {
+      if (sf === tf) return true;
+      if (Math.min(sf.length, tf.length) < 4) continue;
+      const d = levenshtein(sf, tf);
+      if (d <= 1 || (Math.max(sf.length, tf.length) >= 7 && d <= 2)) return true;
+    }
+  }
+  return false;
 }
 
 export function phraseMatches(spokenText, alias) {

@@ -13,8 +13,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 const DEFAULT_MODEL = 'gemini-3-flash-preview';
 const FALLBACK_MODELS = [
   'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ];
 
@@ -188,7 +188,7 @@ export class GeminiVisionServer {
     const cleanKey = String(apiKey || '').trim();
     const cleanModel = String(model || this.model || DEFAULT_MODEL).trim();
     if (!cleanKey || cleanKey.length < 15) {
-      throw new Error('مفتاح Gemini غير صحيح. تأكد من نسخه كاملاً من Google AI Studio.');
+      throw new Error('مفتاح التشغيل المحلي غير صحيح. يرجى التحقق منه وإعادة المحاولة.');
     }
 
     const content = `# NoorLaser local configuration (saved locally, never shared)\nGEMINI_API_KEY=${cleanKey}\nGEMINI_MODEL=${cleanModel}\n`;
@@ -228,17 +228,17 @@ export class GeminiVisionServer {
 
     const rawText = (response.text || '').trim();
     if (!rawText) {
-      throw new Error('لم يرد Gemini بنتيجة واضحة.');
+      throw new Error('لم يرد محرك الرؤية بنتيجة واضحة.');
     }
     return JSON.parse(rawText);
   }
 
   /**
-   * Identifies the object/food in a base64 camera snapshot using Gemini Vision.
+   * Identifies the object/food in a base64 camera snapshot for «لمسة نور».
    */
-  async identifyImage({ imageBase64, mimeType = 'image/jpeg', mode = 'kids' }) {
+  async identifyImage({ imageBase64, mimeType = 'image/jpeg' }) {
     if (!this.client) {
-      const err = new Error('لم يتم إدخال مفتاح Gemini API بعد. اضغط على «إعداد مفتاح Gemini» بالأعلى لإدخاله.');
+      const err = new Error('لم يتم إعداد مفتاح التشغيل المحلي في ملف .env بعد.');
       err.code = 'NO_API_KEY';
       throw err;
     }
@@ -249,9 +249,7 @@ export class GeminiVisionServer {
     }
 
     const userText =
-      mode === 'adults'
-        ? 'تعرّف بدقة وسرعة على الشيء أو الطعام الموجود في منتصف الصورة ولونه الحقيقي.'
-        : 'تعرّف بدقة على الشيء أو الطعام الذي يضعه الطفل في منتصف شعاع الليزر، ولونه الحقيقي، وهل هو آمن أم حاد.';
+      'تعرّف بدقة على الشيء أو الطعام الذي يضعه الطفل في منتصف شعاع الليزر، ولونه الحقيقي، وهل هو آمن أم حاد.';
 
     const modelsToTry = [this.model, ...FALLBACK_MODELS.filter((m) => m !== this.model)];
     let lastErr = null;
@@ -284,12 +282,12 @@ export class GeminiVisionServer {
         const status = err?.status || err?.statusCode;
         // Stop retrying if the key is invalid or quota exceeded
         if (status === 401 || status === 403 || msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
-          const authErr = new Error('مفتاح Gemini API غير صالح. يرجى التأكد من المفتاح وإدخاله مجدداً.');
+          const authErr = new Error('مفتاح التشغيل المحلي غير صالح. يرجى تحديث ملف .env.');
           authErr.code = 'INVALID_API_KEY';
           throw authErr;
         }
         if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
-          const quotaErr = new Error('تم استنفاد الحد المجاني المؤقت لـ Gemini. انتظر بضع ثوانٍ ثم حاول مجدداً.');
+          const quotaErr = new Error('الخدمة مزدحمة مؤقتاً. انتظر بضع ثوانٍ ثم حاول مجدداً.');
           quotaErr.code = 'QUOTA_EXCEEDED';
           throw quotaErr;
         }
@@ -308,6 +306,6 @@ export class GeminiVisionServer {
       }
     }
 
-    throw new Error(lastErr?.message || 'حدث خطأ أثناء الاتصال بـ Gemini Vision.');
+    throw new Error(lastErr?.message || 'حدث خطأ أثناء تحليل الصورة حالياً.');
   }
 }

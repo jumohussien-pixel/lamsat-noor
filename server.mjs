@@ -97,7 +97,7 @@ async function handleApi(req, res, urlPath) {
       return sendJson(res, statusCode, {
         ok: false,
         code: err.code || 'VISION_ERROR',
-        error: err.message || 'تعذر تحليل الصورة عبر Gemini Vision.',
+        error: err.message || 'تعذر تحليل الصورة حالياً في لمسة نور.',
       });
     }
   }
@@ -112,20 +112,41 @@ const server = http.createServer(async (req, res) => {
     return handleApi(req, res, urlPath);
   }
 
-  // Never serve .env or private config files
-  if (urlPath.includes('.env')) {
-    res.writeHead(403);
+  // Never serve hidden dotfiles/directories (.env, .git, .firebase, etc.) or server internals
+  const decodedPath = (() => {
+    try {
+      return decodeURIComponent(urlPath);
+    } catch {
+      return urlPath;
+    }
+  })();
+  const segments = decodedPath.split(/[\\/]+/).filter(Boolean);
+  const blockedRootFiles = new Set([
+    'server.mjs',
+    'package.json',
+    'package-lock.json',
+    'firebase.json',
+    'README.md',
+    'FIREBASE_DEPLOY_GUIDE.md',
+  ]);
+  const isBlocked =
+    segments.some((seg) => seg.startsWith('.') || seg === 'node_modules' || seg === 'video_production') ||
+    (segments.length === 1 && blockedRootFiles.has(segments[0])) ||
+    decodedPath.includes('gemini-vision-server.mjs');
+
+  if (isBlocked) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Forbidden');
     return;
   }
 
   const safePath = path
-    .normalize(urlPath === '/' ? '/index.html' : urlPath)
+    .normalize(decodedPath === '/' ? '/index.html' : decodedPath)
     .replace(/^(\.\.[/\\])+/, '');
   const filePath = path.join(__dirname, safePath);
 
-  if (!filePath.startsWith(__dirname)) {
-    res.writeHead(403);
+  if (!filePath.startsWith(__dirname + path.sep) && filePath !== __dirname) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Forbidden');
     return;
   }

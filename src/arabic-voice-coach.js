@@ -49,10 +49,32 @@ export class ArabicVoiceCoach {
   }
 
   /**
-   * Asks for microphone permission once, up front, so listening never fails silently.
+   * Checks/requests microphone permission smartly without spamming prompts on devices
+   * where the user already denied permission (unless forceRetry is true).
    */
-  async ensureMicPermission() {
+  async ensureMicPermission(forceRetry = false) {
     if (this.micPermission === 'granted') return true;
+
+    if (typeof navigator !== 'undefined' && navigator.permissions && navigator.permissions.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'microphone' });
+        if (perm.state === 'granted') {
+          this.micPermission = 'granted';
+          return true;
+        }
+        if (perm.state === 'denied') {
+          this.micPermission = 'denied';
+          return false;
+        }
+      } catch {
+        // Permissions API for microphone is not supported in all browsers (e.g. Safari)
+      }
+    }
+
+    if (this.micPermission === 'denied' && !forceRetry) {
+      return false;
+    }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       this.micPermission = 'denied';
       return false;
@@ -65,6 +87,14 @@ export class ArabicVoiceCoach {
     } catch {
       this.micPermission = 'denied';
       return false;
+    }
+  }
+
+  setMuted(muted) {
+    this.isMuted = Boolean(muted);
+    if (this.isMuted) {
+      this._speakToken += 1;
+      if (this.synth) this.synth.cancel();
     }
   }
 
@@ -100,18 +130,22 @@ export class ArabicVoiceCoach {
       .filter(Boolean);
 
     for (let i = 0; i < sentences.length; i++) {
-      if (token !== this._speakToken) return;
-      await this._speakOne(sentences[i], mode, token);
+      if (this.isMuted || token !== this._speakToken) return;
+      await this._speakOne(sentences[i], token);
+      if (this.isMuted || token !== this._speakToken) return;
       if (i < sentences.length - 1) {
         await delay(ARABIC_SPEECH_CONFIG.pauseBetweenSentencesMs);
       }
     }
   }
 
-  _speakOne(text, mode, token) {
+  _speakOne(text, token) {
     return new Promise((resolve) => {
-      const profile =
-        mode === 'adults' ? ARABIC_SPEECH_CONFIG.adultsVoice : ARABIC_SPEECH_CONFIG.kidsVoice;
+      if (this.isMuted || token !== this._speakToken) {
+        resolve();
+        return;
+      }
+      const profile = ARABIC_SPEECH_CONFIG.kidsVoice;
 
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = this.selectedVoice?.lang || 'ar-SA';

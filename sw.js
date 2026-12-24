@@ -1,10 +1,10 @@
 /**
  * لمسة نور — Service Worker (PWA Shell Caching)
  * Network-first for HTML/JS/CSS so updates land cleanly, with offline fallback.
- * Never caches /api/* requests.
+ * Never caches /api/* requests or intercepts MP4 byte-range video streams.
  */
 
-const CACHE_NAME = 'lamsat-noor-v7';
+const CACHE_NAME = 'lamsat-noor-v8';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -54,12 +54,18 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response && response.status === 200) {
+        if (response && response.status === 200 && response.type === 'basic') {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
         }
         return response;
       })
-      .catch(() => caches.match(request).then((hit) => hit || caches.match('/index.html')))
+      .catch(() =>
+        caches.match(request).then((hit) => {
+          if (hit) return hit;
+          if (request.mode === 'navigate') return caches.match('/index.html');
+          return new Response('', { status: 503, statusText: 'Offline' });
+        })
+      )
   );
 });

@@ -4,7 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#121820" />
+  <meta name="apple-mobile-web-app-title" content="لمسة نور" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="apple-touch-icon" href="/assets/icon-192.png" />
   <title>فيديو شرح تطبيق لمسة نور (دقيقتان)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -27,14 +30,14 @@
       background: var(--bg);
       color: var(--text);
       font-family: "Tajawal", system-ui, sans-serif;
-      padding: 20px 16px 36px;
+      padding: 18px 14px 36px;
     }
     .container {
       max-width: 980px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
     }
     .topbar {
       display: flex;
@@ -45,16 +48,16 @@
       background: var(--surface);
       border: 2px solid var(--border);
       border-radius: 20px;
-      padding: 14px 18px;
+      padding: 14px 16px;
     }
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
     }
-    .brand img { width: 44px; height: 44px; border-radius: 12px; }
-    .brand h1 { margin: 0; font-size: 1.35rem; font-weight: 800; }
-    .brand p { margin: 0; font-size: 0.92rem; color: var(--muted); }
+    .brand img { width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0; }
+    .brand h1 { margin: 0; font-size: 1.3rem; font-weight: 800; }
+    .brand p { margin: 2px 0 0; font-size: 0.9rem; color: var(--muted); }
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -83,8 +86,8 @@
     }
     .player-card {
       background: #0a0e13;
-      border: 3px solid var(--emerald);
-      border-radius: 24px;
+      border: 2px solid var(--emerald);
+      border-radius: 20px;
       overflow: hidden;
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
     }
@@ -98,39 +101,73 @@
       background: var(--surface);
       border: 2px solid var(--border);
       border-radius: 20px;
-      padding: 18px;
+      padding: 16px;
     }
     .chapters-title {
       margin: 0 0 12px;
-      font-size: 1.1rem;
+      font-size: 1.08rem;
       font-weight: 800;
       color: var(--gold);
     }
     .chapters-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
       gap: 10px;
     }
     .chapter-btn {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 10px;
       text-align: right;
-      padding: 10px 14px;
+      padding: 11px 13px;
       border-radius: 12px;
       background: var(--surface-soft);
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--border);
       color: var(--text);
       font-family: inherit;
       font-size: 0.95rem;
       font-weight: 700;
       cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
     }
-    .chapter-btn:hover {
+    .chapter-btn:hover,
+    .chapter-btn.is-active {
       border-color: var(--emerald);
-      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.12);
     }
     .chapter-time {
+      display: inline-block;
+      direction: ltr;
+      unicode-bidi: isolate;
+      padding: 3px 8px;
+      border-radius: 8px;
+      background: rgba(52, 211, 153, 0.14);
       color: var(--emerald);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 0.85rem;
       font-weight: 800;
-      margin-left: 6px;
+      flex-shrink: 0;
+    }
+    .chapter-label {
+      flex: 1;
+      line-height: 1.35;
+    }
+    @media (max-width: 520px) {
+      body {
+        padding: 12px 8px 28px;
+      }
+      .player-card {
+        border-radius: 14px;
+      }
+      .actions {
+        width: 100%;
+      }
+      .actions .btn {
+        flex: 1;
+        font-size: 0.95rem;
+        padding: 10px 12px;
+      }
     }
   </style>
 </head>
@@ -141,7 +178,7 @@
         <img src="/assets/icon.svg" alt="شعار لمسة نور" />
         <div>
           <h1>فيديو شرح تطبيق «لمسة نور»</h1>
-          <p>شرح كامل بالصوت العربي لجميع مميزات التطبيق — المدة: دقيقتان (Full HD)</p>
+          <p>شرح كامل بالصوت العربي لجميع مميزات التطبيق — المدة: دقيقتان (<bdi>Full HD</bdi>)</p>
         </div>
       </div>
       <div class="actions">
@@ -160,25 +197,52 @@
     <section class="chapters-card" aria-label="فصول الفيديو الثمانية">
       <h2 class="chapters-title">انتقل مباشرة لأي مشهد في الفيديو:</h2>
       <div class="chapters-grid">
-        <button class="chapter-btn" type="button" data-seek="0"><span class="chapter-time">00:00</span>1. شاشة البداية وزر ابدأ</button>
-        <button class="chapter-btn" type="button" data-seek="15"><span class="chapter-time">00:15</span>2. تصميم الموبايل العمودي</button>
-        <button class="chapter-btn" type="button" data-seek="29"><span class="chapter-time">00:29</span>3. الكاميرا والليزر الصوتي</button>
-        <button class="chapter-btn" type="button" data-seek="43"><span class="chapter-time">00:43</span>4. الأشياء والألوان بالحواس</button>
-        <button class="chapter-btn" type="button" data-seek="60"><span class="chapter-time">01:00</span>5. التعرف على جميع أنواع الطعام</button>
-        <button class="chapter-btn" type="button" data-seek="76"><span class="chapter-time">01:16</span>6. تكرار الطفل ومكافأة النجوم</button>
-        <button class="chapter-btn" type="button" data-seek="91"><span class="chapter-time">01:31</span>7. درع الأمان والحماية من التوقف</button>
-        <button class="chapter-btn" type="button" data-seek="107"><span class="chapter-time">01:47</span>8. التجربة المباشرة على الموبايل</button>
+        <button class="chapter-btn is-active" type="button" data-seek="0"><span class="chapter-time" dir="ltr">00:00</span><span class="chapter-label">1. شاشة البداية وزر ابدأ</span></button>
+        <button class="chapter-btn" type="button" data-seek="15"><span class="chapter-time" dir="ltr">00:15</span><span class="chapter-label">2. تصميم الموبايل العمودي</span></button>
+        <button class="chapter-btn" type="button" data-seek="29"><span class="chapter-time" dir="ltr">00:29</span><span class="chapter-label">3. الكاميرا والليزر الصوتي</span></button>
+        <button class="chapter-btn" type="button" data-seek="43"><span class="chapter-time" dir="ltr">00:43</span><span class="chapter-label">4. الأشياء والألوان بالحواس</span></button>
+        <button class="chapter-btn" type="button" data-seek="60"><span class="chapter-time" dir="ltr">01:00</span><span class="chapter-label">5. التعرف على جميع أنواع الطعام</span></button>
+        <button class="chapter-btn" type="button" data-seek="76"><span class="chapter-time" dir="ltr">01:16</span><span class="chapter-label">6. تكرار الطفل ومكافأة النجوم</span></button>
+        <button class="chapter-btn" type="button" data-seek="91"><span class="chapter-time" dir="ltr">01:31</span><span class="chapter-label">7. درع الأمان والحماية من التوقف</span></button>
+        <button class="chapter-btn" type="button" data-seek="107"><span class="chapter-time" dir="ltr">01:47</span><span class="chapter-label">8. التجربة المباشرة على الموبايل</span></button>
       </div>
     </section>
   </div>
 
   <script>
     const video = document.getElementById('demoVideo');
-    document.querySelectorAll('[data-seek]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        video.currentTime = Number(btn.dataset.seek) || 0;
+    const chapterButtons = Array.from(document.querySelectorAll('[data-seek]'));
+
+    function setActiveChapter(currentSec) {
+      let activeIdx = 0;
+      for (let i = 0; i < chapterButtons.length; i++) {
+        if (currentSec >= Number(chapterButtons[i].dataset.seek)) activeIdx = i;
+      }
+      chapterButtons.forEach((b, idx) => b.classList.toggle('is-active', idx === activeIdx));
+    }
+
+    function seekAndPlay(targetSec) {
+      const doSeek = () => {
+        video.currentTime = targetSec;
+        setActiveChapter(targetSec);
         video.play().catch(() => {});
+      };
+      if (video.readyState >= 1) {
+        doSeek();
+      } else {
+        video.addEventListener('loadedmetadata', doSeek, { once: true });
+        video.load();
+      }
+    }
+
+    chapterButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        seekAndPlay(Number(btn.dataset.seek) || 0);
       });
+    });
+
+    video.addEventListener('timeupdate', () => {
+      setActiveChapter(video.currentTime || 0);
     });
   </script>
 </body>

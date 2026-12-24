@@ -184,6 +184,18 @@ function updateResultUI(detection) {
   DOM.btnNextObject.disabled = false;
 }
 
+function resetResultUI() {
+  appState.currentTarget = null;
+  DOM.colorSwatch.style.backgroundColor = '';
+  DOM.colorNameLabel.textContent = 'بانتظار وضع شيء أمام الكاميرا';
+  DOM.spokenSentence.textContent = 'ضع أي طعام أو شيء أمام الكاميرا أو اختر مثالاً للتجربة.';
+  DOM.sensoryHint.textContent = 'عند رصد الشيء، ستنطق «لمسة نور» اسمه ولونه وتساعدك على تكراره.';
+  DOM.childSpeechText.textContent = '—';
+  DOM.btnRepeatNow.disabled = true;
+  DOM.btnNextObject.disabled = true;
+  persistNow();
+}
+
 function addDiscoveryToHistory(detection, repeatedOk) {
   if (!detection || detection.isDanger) return;
   const timeStr = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
@@ -205,11 +217,20 @@ function awardStar() {
   persistNow();
 }
 
-function showMainScreen() {
+function showMainScreen(pushHistoryGuard = true) {
+  const wasWelcome = appState.screen !== 'main';
   appState.screen = 'main';
   if (DOM.welcomeScreen) DOM.welcomeScreen.hidden = true;
   if (DOM.mainApp) DOM.mainApp.hidden = false;
   syncCanvasSize();
+  if (!appState.rafId) renderOverlayLoop();
+  if (pushHistoryGuard && wasWelcome) {
+    try {
+      window.history.pushState({ lamsatNoor: 'main' }, '');
+    } catch {
+      // ignore restricted history environments
+    }
+  }
   persistNow();
 }
 
@@ -218,7 +239,7 @@ function stopCameraSafely() {
     clearInterval(appState.detectTimerId);
     appState.detectTimerId = null;
   }
-  laser.stopCamera();
+  laser.stopCamera(DOM.videoFeed);
   wakeLock.release();
   vision.resetFrameCache();
   appState.cameraActive = false;
@@ -226,14 +247,22 @@ function stopCameraSafely() {
   DOM.btnStartLaser.disabled = false;
   DOM.btnStartLaser.textContent = 'افتح الكاميرا الآن';
   DOM.btnScanNow.disabled = true;
+  DOM.btnTorch.hidden = true;
+  DOM.btnTorch.setAttribute('aria-pressed', 'false');
+  DOM.btnTorch.textContent = 'الكشاف';
 }
 
 function showWelcomeScreen(stopCameraToo = false, announce = false) {
   cancelActiveCycle();
   laser.stopSonarLoop();
+  if (appState.rafId) {
+    cancelAnimationFrame(appState.rafId);
+    appState.rafId = null;
+  }
   if (stopCameraToo) {
     stopCameraSafely();
   }
+  setPhase('IDLE', 'جاهز للتشغيل');
   appState.screen = 'welcome';
   if (DOM.mainApp) DOM.mainApp.hidden = true;
   if (DOM.welcomeScreen) DOM.welcomeScreen.hidden = false;
@@ -244,14 +273,16 @@ function showWelcomeScreen(stopCameraToo = false, announce = false) {
   }
 }
 
+const RECENT_SESSION_MS = 10 * 60 * 1000;
+
 function restoreSavedState() {
   const saved = loadSavedAppState();
+  const isRecentSession =
+    saved.savedAt > 0 && Date.now() - saved.savedAt <= RECENT_SESSION_MS;
+
   appState.stars = saved.stars;
   appState.history = saved.history;
-  appState.screen = saved.screen;
-  appState.currentTarget = saved.lastTarget;
-
-  voice.isMuted = saved.muted;
+  voice.setMuted(saved.muted);
   laser.isMuted = saved.muted;
 
   DOM.starsCount.textContent = String(appState.stars);
@@ -260,13 +291,19 @@ function restoreSavedState() {
   DOM.btnMute.setAttribute('aria-pressed', String(saved.muted));
   DOM.btnMute.textContent = saved.muted ? 'الصوت مكتوم' : 'الصوت يعمل';
 
-  if (appState.currentTarget) {
+  if (isRecentSession && saved.lastTarget && !saved.lastTarget.isDanger) {
+    appState.currentTarget = saved.lastTarget;
     updateResultUI(appState.currentTarget);
+  } else {
+    appState.currentTarget = null;
+    DOM.btnRepeatNow.disabled = true;
+    DOM.btnNextObject.disabled = true;
   }
 
-  if (appState.screen === 'main') {
-    showMainScreen();
+  if (isRecentSession && saved.screen === 'main') {
+    showMainScreen(true);
   } else {
+    appState.screen = 'welcome';
     if (DOM.welcomeScreen) DOM.welcomeScreen.hidden = false;
     if (DOM.mainApp) DOM.mainApp.hidden = true;
   }
@@ -288,11 +325,11 @@ async function teacherConfirmFlow(myCycle, reason) {
   return decision === 'right' ? { success: true, heard: '' } : { success: false, skipped: true };
 }
 
-async function runRepeatCoaching(detection, myCycle) {
+async function runRepeatCoaching(detection, myCycle, forceMicRetry = false) {
   const maxAttempts = ARABIC_SPEECH_CONFIG.maxRepeatAttempts;
   let prompt = `دورك الآن يا بطل. قل ورائي: ${detection.repeatTarget}.`;
 
-  const micReady = voice.supportsListening() && (await voice.ensureMicPermission());
+  const micReady = voice.supportsListening() && (await voice.ensureMicPermission(forceMicRetry));
   if (!isCurrent(myCycle)) return { cancelled: true };
 
   if (!micReady) {
@@ -374,8 +411,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
   updateResultUI(detection);
   persistNow();
 
-  const finishCycle = async (repeatedOk) => {
-    addDiscoveryToHistory(detection, repeatedOk);
+  const finishCycle = async () => {
     appState.lastCompletedSignature = `${detection.className}_${detection.colorKey}`;
     appState.lastCompletedTime = Date.now();
 
@@ -416,10 +452,10 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
   if (!isCurrent(myCycle)) return;
 
   // 3. Patient listening turn
-  const outcome = await runRepeatCoaching(detection, myCycle);
+  const outcome = await runRepeatCoaching(detection, myCycle, Boolean(options.forceMicRetry));
   if (outcome.cancelled || !isCurrent(myCycle)) return;
 
-  // 4. Praise or gentle encouragement
+  // 4. Praise or gentle encouragement (record history immediately alongside star!)
   if (outcome.success) {
     setPhase('LOCKED', 'شاطر! قلتها صح');
     DOM.childSpeechText.textContent = outcome.heard
@@ -427,6 +463,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
       : 'شاطر! قلتها صح';
     laser.playCelebrationSound();
     awardStar();
+    addDiscoveryToHistory(detection, true);
     await delay(600);
     if (!isCurrent(myCycle)) return;
     await voice.speak(
@@ -435,9 +472,12 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
     );
   } else if (outcome.skipped) {
     setPhase('LOCKED', 'تم التخطي');
+    DOM.childSpeechText.textContent = 'تم التخطي — جاهز لشيء جديد';
+    addDiscoveryToHistory(detection, false);
   } else {
     setPhase('LOCKED', 'سنتدرب عليها لاحقاً');
     DOM.childSpeechText.textContent = 'لا بأس، سنتدرب عليها مرة أخرى';
+    addDiscoveryToHistory(detection, false);
     await voice.speak(
       `لا بأس يا بطل، سنتدرب عليها مرة أخرى. هذه هي: ${detection.repeatTarget}.`,
       'kids'
@@ -445,17 +485,19 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
   }
   if (!isCurrent(myCycle)) return;
 
-  await finishCycle(Boolean(outcome.success));
+  await finishCycle();
 }
 
 function resumeScanning(announce = false) {
-  appState.currentTarget = null;
   appState.sawMotionRecently = false;
   appState.steadyTicks = 0;
 
   if (!appState.cameraActive) {
     setPhase('IDLE', 'افتح الكاميرا من فضلك');
     DOM.btnScanNow.disabled = true;
+    if (announce) {
+      voice.speak('افتح الكاميرا من فضلك، أو اختر مثالاً للتجربة.', 'kids');
+    }
     return;
   }
 
@@ -688,6 +730,7 @@ DOM.btnStartLaser.addEventListener('click', () => {
 
 DOM.viewportFrame.addEventListener('click', (e) => {
   if (e.target.closest('button')) return;
+  if (!appState.cameraActive) return;
   if (isRapidDuplicateTap()) return;
   laser.initAudio();
   triggerSmartScan(true);
@@ -707,9 +750,8 @@ DOM.btnTorch.addEventListener('click', async () => {
 
 DOM.btnMute.addEventListener('click', () => {
   const nextMuted = !voice.isMuted;
-  voice.isMuted = nextMuted;
+  voice.setMuted(nextMuted);
   laser.isMuted = nextMuted;
-  if (nextMuted && voice.synth) voice.synth.cancel();
   DOM.btnMute.setAttribute('aria-pressed', String(nextMuted));
   DOM.btnMute.textContent = nextMuted ? 'الصوت مكتوم' : 'الصوت يعمل';
   persistNow();
@@ -718,7 +760,10 @@ DOM.btnMute.addEventListener('click', () => {
 DOM.btnRepeatNow.addEventListener('click', () => {
   if (!appState.currentTarget || isRapidDuplicateTap()) return;
   laser.initAudio();
-  handleDetectedObject(appState.currentTarget, { isDemo: !appState.cameraActive });
+  handleDetectedObject(appState.currentTarget, {
+    isDemo: !appState.cameraActive,
+    forceMicRetry: true,
+  });
 });
 
 DOM.btnNextObject.addEventListener('click', () => {
@@ -726,6 +771,7 @@ DOM.btnNextObject.addEventListener('click', () => {
   laser.initAudio();
   cancelActiveCycle();
   appState.lastCompletedSignature = null;
+  resetResultUI();
   resumeScanning(true);
 });
 
@@ -771,8 +817,9 @@ installAppSafetyGuards({
     persistNow();
     showWelcomeScreen(true, true);
   },
+  shouldInterceptBack: () => appState.screen === 'main',
   onWrongBackPress: () => {
-    if (appState.screen !== 'welcome') {
+    if (appState.screen === 'main') {
       showWelcomeScreen(true, true);
     }
   },

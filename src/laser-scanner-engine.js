@@ -101,15 +101,24 @@ export class LaserScannerEngine {
   }
 
   /**
-   * Stops camera tracks and sonar loop cleanly.
+   * Stops camera tracks and sonar loop cleanly, and clears any frozen video frame.
    */
-  stopCamera() {
+  stopCamera(videoEl = null) {
     this.stopSonarLoop();
+    this.prevFrameData = null;
     if (this.stream) {
       this.stream.getTracks().forEach((track) => track.stop());
       this.stream = null;
       this.videoTrack = null;
       this.torchEnabled = false;
+    }
+    if (videoEl) {
+      try {
+        videoEl.pause();
+        videoEl.srcObject = null;
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -136,7 +145,11 @@ export class LaserScannerEngine {
    */
   vibrate(pattern) {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(pattern);
+      try {
+        navigator.vibrate(pattern);
+      } catch {
+        // Ignore browser vibration policy restrictions
+      }
     }
   }
 

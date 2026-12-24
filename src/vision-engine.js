@@ -17,10 +17,48 @@ const _K = [
 
 const MODEL_CHAIN = [
   'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ];
+
+const DIRECT_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    hasObject: { type: 'BOOLEAN' },
+    guidance: { type: 'STRING' },
+    objectKey: { type: 'STRING' },
+    objectName: { type: 'STRING' },
+    category: { type: 'STRING' },
+    colorKey: { type: 'STRING' },
+    colorName: { type: 'STRING' },
+    colorHex: { type: 'STRING' },
+    isDanger: { type: 'BOOLEAN' },
+    sentence: { type: 'STRING' },
+    repeatTarget: { type: 'STRING' },
+    objectAliases: { type: 'ARRAY', items: { type: 'STRING' } },
+    colorAliases: { type: 'ARRAY', items: { type: 'STRING' } },
+    sensoryHint: { type: 'STRING' },
+    funFact: { type: 'STRING' },
+  },
+  required: [
+    'hasObject',
+    'guidance',
+    'objectKey',
+    'objectName',
+    'category',
+    'colorKey',
+    'colorName',
+    'colorHex',
+    'isDanger',
+    'sentence',
+    'repeatTarget',
+    'objectAliases',
+    'colorAliases',
+    'sensoryHint',
+    'funFact',
+  ],
+};
 
 const KIDS_SYSTEM_PROMPT = `أنت عين تطبيق "لمسة نور"، وهو تطبيق موبايل ذكي بالليزر الناطق للأطفال المكفوفين وضعاف البصر لاكتشاف الطعام والأشياء وألوانها بالصوت.
 
@@ -146,23 +184,27 @@ function enrichResult(raw) {
   const extraColors = COLOR_SPOKEN_VARIANTS[colorKey] || [];
   const objectName = r.objectName || 'شيء';
   const colorName = r.colorName || 'رمادي';
+  const isDanger = Boolean(r.isDanger);
+  const defaultSentence = isDanger
+    ? `انتبه يا بطل! هذا ${objectName} غير آمن، ضعه بهدوء على الطاولة ونادِ ماما أو بابا لمساعدتك.`
+    : `هذا ${objectName}، ولونه ${colorName}.`;
 
   return {
     hasObject: r.hasObject !== undefined ? Boolean(r.hasObject) : Boolean(r.objectName),
     guidance: r.guidance || '',
     className: r.className || r.objectKey || 'object',
     objectName,
-    category: r.category || 'everyday',
+    category: isDanger ? 'danger' : r.category || 'everyday',
     colorKey,
     colorName,
     colorHex: /^#[0-9a-fA-F]{6}$/.test(r.colorHex || '') ? r.colorHex : '#94A3B8',
-    isDanger: Boolean(r.isDanger),
-    sentence: r.sentence || `هذا ${objectName}، ولونه ${colorName}.`,
-    repeatTarget: r.repeatTarget || `${objectName} ${colorName}`.trim(),
+    isDanger,
+    sentence: r.sentence || defaultSentence,
+    repeatTarget: isDanger ? '' : r.repeatTarget || `${objectName} ${colorName}`.trim(),
     objectAliases: [...new Set([...(Array.isArray(r.objectAliases) ? r.objectAliases : []), objectName].filter(Boolean))],
     colorAliases: [...new Set([...(Array.isArray(r.colorAliases) ? r.colorAliases : []), colorName, ...extraColors].filter(Boolean))],
-    sensoryHint: r.sensoryHint || '',
-    funFact: r.funFact || '',
+    sensoryHint: r.sensoryHint || (isDanger ? 'درع الأمان الذكي: تم رصد أداة غير آمنة لحماية الطفل.' : ''),
+    funFact: isDanger ? '' : r.funFact || '',
   };
 }
 
@@ -313,6 +355,7 @@ export class VisionEngine {
 
       const generationConfig = {
         responseMimeType: 'application/json',
+        responseSchema: DIRECT_RESPONSE_SCHEMA,
         temperature: 0.15,
       };
       if (modelName.startsWith('gemini-3')) {
@@ -344,13 +387,23 @@ export class VisionEngine {
 
         if (res.ok) {
           const json = await res.json();
-          const rawText = (json?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          const parts = json?.candidates?.[0]?.content?.parts || [];
+          const rawText = parts
+            .filter((p) => !p.thought && typeof p.text === 'string')
+            .map((p) => p.text)
+            .join('')
+            .trim();
           if (!rawText) continue;
           const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-          return enrichResult(JSON.parse(cleaned));
+          const parsed = JSON.parse(cleaned);
+          if (parsed && typeof parsed === 'object') {
+            return enrichResult(parsed);
+          }
+          continue;
         }
 
-        if (res.status !== 404 && res.status !== 500 && res.status !== 503) {
+        // Stop trying fallback models only if the key itself is rejected
+        if (res.status === 401 || res.status === 403) {
           break;
         }
       } catch (err) {

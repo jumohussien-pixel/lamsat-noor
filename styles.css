@@ -287,16 +287,6 @@ button:disabled {
   color: var(--accent-laser);
 }
 
-.control-btn-ready {
-  border-color: rgba(52, 211, 153, 0.65);
-  color: var(--accent-laser);
-}
-
-.control-btn-warn {
-  border-color: rgba(251, 191, 36, 0.75);
-  color: var(--accent-listen);
-}
-
 /* Vertical Portrait Workspace */
 .workspace {
   display: flex;
@@ -511,28 +501,32 @@ button:disabled {
 
 .speech-feedback-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .speech-feedback-label {
   display: block;
-  font-size: 1rem;
+  font-size: 0.96rem;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .mic-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: 999px;
   border: 2px solid var(--border-subtle);
-  font-size: 0.92rem;
+  font-size: 0.86rem;
   font-weight: 700;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mic-indicator::before {
