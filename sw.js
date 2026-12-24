@@ -1,21 +1,21 @@
 /**
  * لمسة نور — Service Worker (PWA Shell Caching)
- * Network-first for HTML/JS/CSS so updates land cleanly, with offline fallback.
- * Never caches /api/* requests or intercepts MP4 byte-range video streams.
+ * Network-first with HTTP cache revalidation so updates land immediately,
+ * with clean offline fallback. Never caches /api/* or intercepts /video/* streams.
  */
 
-const CACHE_NAME = 'lamsat-noor-v8';
+const CACHE_NAME = 'lamsat-noor-v9';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/video.html',
-  '/styles.css',
+  '/styles.css?v=9',
   '/manifest.webmanifest',
   '/assets/icon.svg',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
   '/assets/video-poster.jpg',
-  '/src/app.js',
+  '/src/app.js?v=9',
   '/src/laser-scanner-engine.js',
   '/src/vision-engine.js',
   '/src/arabic-voice-coach.js',
@@ -27,7 +27,18 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => {})
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map((url) =>
+            fetch(new Request(url, { cache: 'reload' }))
+              .then((res) => (res.ok ? cache.put(url, res) : null))
+              .catch(() => null)
+          )
+        )
+      )
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -51,8 +62,13 @@ self.addEventListener('fetch', (event) => {
   // Never intercept video streaming (HTTP Range / 206 Partial Content)
   if (url.pathname.startsWith('/video/')) return;
 
+  const shouldRevalidate =
+    request.mode === 'navigate' ||
+    /\.(html|js|css|webmanifest)$/i.test(url.pathname) ||
+    url.pathname === '/';
+
   event.respondWith(
-    fetch(request)
+    fetch(request, shouldRevalidate ? { cache: 'no-cache' } : undefined)
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const clone = response.clone();
