@@ -4,18 +4,19 @@
  * with clean offline fallback. Never caches /api/* or intercepts /video/* streams.
  */
 
-const CACHE_NAME = 'lamsat-noor-v9';
+const CACHE_NAME = 'lamsat-noor-v10';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/video.html',
-  '/styles.css?v=9',
+  '/styles.css?v=10',
   '/manifest.webmanifest',
   '/assets/icon.svg',
   '/assets/icon-192.png',
   '/assets/icon-512.png',
   '/assets/video-poster.jpg',
-  '/src/app.js?v=9',
+  '/src/app.js?v=10',
+  '/src/video-player.js?v=10',
   '/src/laser-scanner-engine.js',
   '/src/vision-engine.js',
   '/src/arabic-voice-coach.js',

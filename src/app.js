@@ -550,7 +550,7 @@ async function triggerSmartScan(manual = false) {
       {
         maxAttempts: 3,
         baseDelayMs: 900,
-        shouldRetry: () => scanStillValid(),
+        shouldRetry: (err) => scanStillValid() && err?.code !== 'RATE_LIMITED',
         onRetry: async (err) => {
           if (!scanStillValid()) return;
           const isNet = err?.code === 'NETWORK_ERROR' || navigator.onLine === false;
@@ -595,8 +595,14 @@ async function triggerSmartScan(manual = false) {
   } catch (err) {
     if (!appState.cameraActive || scanCycle !== appState.cycleId) return;
     appState.currentProximity = 0.18;
+    const isRateLimited = err?.code === 'RATE_LIMITED';
     const isNet = err?.code === 'NETWORK_ERROR' || navigator.onLine === false;
-    if (isNet) {
+    if (isRateLimited) {
+      const msg = err.message || 'استخدمت لمسة نور كثيراً الآن يا بطل. استرح دقيقة ثم جرّب مرة أخرى.';
+      DOM.statusText.textContent = msg;
+      DOM.spokenSentence.textContent = msg;
+      voice.speak(msg, 'kids');
+    } else if (isNet) {
       DOM.statusText.textContent = 'النت ضعيف، حاول تاني';
       DOM.spokenSentence.textContent = 'النت ضعيف، حاول تاني.';
       if (!announcedWeakNet) {

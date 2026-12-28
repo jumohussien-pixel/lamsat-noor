@@ -8,6 +8,57 @@ import { GeminiVisionServer } from './src/gemini-vision-server.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8080;
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5MB max for camera snapshot
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://lamsat-noor.web.app',
+  `http://localhost:${PORT}`,
+  `http://127.0.0.1:${PORT}`,
+]);
+
+const MINUTE_WINDOW_MS = 60 * 1000;
+const DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_REQ_PER_MINUTE = 15;
+const MAX_REQ_PER_DAY = 120;
+const rateBuckets = new Map();
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()',
+};
+
+function checkRateLimit(bucketKey) {
+  const now = Date.now();
+  let entry = rateBuckets.get(bucketKey);
+  if (!entry) {
+    entry = { minuteHits: [], dayHits: [] };
+    rateBuckets.set(bucketKey, entry);
+  }
+  entry.minuteHits = entry.minuteHits.filter((ts) => now - ts < MINUTE_WINDOW_MS);
+  entry.dayHits = entry.dayHits.filter((ts) => now - ts < DAY_WINDOW_MS);
+
+  if (entry.minuteHits.length >= MAX_REQ_PER_MINUTE) {
+    const retryAfterSec = Math.max(5, Math.ceil((MINUTE_WINDOW_MS - (now - entry.minuteHits[0])) / 1000));
+    return {
+      allowed: false,
+      retryAfterSec,
+      message: 'استخدمت لمسة نور كثيراً خلال الدقيقة الأخيرة يا بطل. استرح قليلاً ثم جرّب بعد دقيقة.',
+    };
+  }
+  if (entry.dayHits.length >= MAX_REQ_PER_DAY) {
+    return {
+      allowed: false,
+      retryAfterSec: 3600,
+      message: 'وصل هذا الجهاز للحد اليومي المجاني في لمسة نور. نلتقي غداً لمغامرة جديدة يا بطل!',
+    };
+  }
+  entry.minuteHits.push(now);
+  entry.dayHits.push(now);
+  return { allowed: true };
+}
 
 const vision = new GeminiVisionServer(__dirname);
 
@@ -26,11 +77,13 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -61,48 +114,88 @@ function readJsonBody(req) {
 }
 
 async function handleApi(req, res, urlPath) {
-  if (urlPath === '/api/config' && req.method === 'GET') {
-    vision.reloadConfig();
-    return sendJson(res, 200, vision.getStatus());
+  const origin = String(req.headers.origin || '').trim();
+  const corsHeaders = { Vary: 'Origin' };
+  const originAllowed = !origin || ALLOWED_CORS_ORIGINS.has(origin);
+
+  if (origin && originAllowed) {
+    corsHeaders['Access-Control-Allow-Origin'] = origin;
+    corsHeaders['Access-Control-Allow-Methods'] = 'POST, GET, OPTIONS';
+    corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, X-Device-Id';
   }
 
-  if (urlPath === '/api/config' && req.method === 'POST') {
-    try {
-      const body = await readJsonBody(req);
-      const status = vision.saveConfig({ apiKey: body.apiKey, model: body.model });
-      return sendJson(res, 200, { ok: true, ...status });
-    } catch (err) {
-      return sendJson(res, 400, { ok: false, error: err.message });
-    }
+  if (req.method === 'OPTIONS') {
+    if (!originAllowed) return sendJson(res, 403, { ok: false, error: 'مصدر الطلب غير مسموح به.' }, corsHeaders);
+    res.writeHead(204, { ...SECURITY_HEADERS, ...corsHeaders });
+    res.end();
+    return;
+  }
+
+  if (!originAllowed) {
+    return sendJson(res, 403, { ok: false, error: 'مصدر الطلب غير مسموح به.' }, corsHeaders);
+  }
+
+  if (urlPath === '/api/config' && req.method === 'GET') {
+    vision.reloadConfig();
+    return sendJson(res, 200, { configured: vision.getStatus().configured }, corsHeaders);
   }
 
   if (urlPath === '/api/identify' && req.method === 'POST') {
+    const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || 'local';
+    const rawDevId = String(req.headers['x-device-id'] || '').trim();
+    const deviceId = /^[a-zA-Z0-9_-]{8,64}$/.test(rawDevId) ? rawDevId : '';
+
+    const ipLimit = checkRateLimit(`ip:${ip}`);
+    if (!ipLimit.allowed) {
+      return sendJson(
+        res,
+        429,
+        { ok: false, code: 'RATE_LIMITED', error: ipLimit.message },
+        { ...corsHeaders, 'Retry-After': String(ipLimit.retryAfterSec) }
+      );
+    }
+    if (deviceId) {
+      const devLimit = checkRateLimit(`dev:${deviceId}`);
+      if (!devLimit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, code: 'RATE_LIMITED', error: devLimit.message },
+          { ...corsHeaders, 'Retry-After': String(devLimit.retryAfterSec) }
+        );
+      }
+    }
+
     try {
       const body = await readJsonBody(req);
       const result = await vision.identifyImage({
         imageBase64: body.imageBase64,
         mimeType: body.mimeType || 'image/jpeg',
-        mode: body.mode || 'kids',
       });
-      return sendJson(res, 200, { ok: true, result });
+      return sendJson(res, 200, { ok: true, result }, corsHeaders);
     } catch (err) {
       const statusCode =
         err.code === 'NO_API_KEY'
-          ? 400
+          ? 503
           : err.code === 'INVALID_API_KEY'
-            ? 401
+            ? 503
             : err.code === 'QUOTA_EXCEEDED'
               ? 429
               : 500;
-      return sendJson(res, statusCode, {
-        ok: false,
-        code: err.code || 'VISION_ERROR',
-        error: err.message || 'تعذر تحليل الصورة حالياً في لمسة نور.',
-      });
+      return sendJson(
+        res,
+        statusCode,
+        {
+          ok: false,
+          code: err.code || 'VISION_ERROR',
+          error: err.message || 'تعذر تحليل الصورة حالياً في لمسة نور.',
+        },
+        corsHeaders
+      );
     }
   }
 
-  return sendJson(res, 404, { ok: false, error: 'Endpoint not found' });
+  return sendJson(res, 404, { ok: false, error: 'Endpoint not found' }, corsHeaders);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -128,9 +221,16 @@ const server = http.createServer(async (req, res) => {
     'firebase.json',
     'README.md',
     'FIREBASE_DEPLOY_GUIDE.md',
+    'AGENTS.md',
   ]);
   const isBlocked =
-    segments.some((seg) => seg.startsWith('.') || seg === 'node_modules' || seg === 'video_production') ||
+    segments.some(
+      (seg) =>
+        seg.startsWith('.') ||
+        seg === 'node_modules' ||
+        seg === 'video_production' ||
+        seg === 'functions'
+    ) ||
     (segments.length === 1 && blockedRootFiles.has(segments[0])) ||
     decodedPath.includes('gemini-vision-server.mjs');
 
@@ -167,6 +267,7 @@ const server = http.createServer(async (req, res) => {
     // Streamed delivery with HTTP Range support (video seeking, Safari, large files)
     if (ext === '.mp4' || rangeHeader || req.method === 'HEAD') {
       const baseHeaders = {
+        ...SECURITY_HEADERS,
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
@@ -222,6 +323,7 @@ const server = http.createServer(async (req, res) => {
       if (compressible && data.length > 512 && acceptEncoding.includes('gzip')) {
         const zipped = zlib.gzipSync(data, { level: 6 });
         res.writeHead(200, {
+          ...SECURITY_HEADERS,
           'Content-Type': contentType,
           'Content-Encoding': 'gzip',
           Vary: 'Accept-Encoding',
@@ -232,6 +334,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': contentType,
         'Cache-Control': 'no-cache',
       });

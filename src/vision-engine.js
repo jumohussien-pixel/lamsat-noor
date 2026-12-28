@@ -1,94 +1,32 @@
 /**
- * لمسة نور — Smart Visual Recognition Engine
- * Works directly on https://lamsat-noor.web.app and localhost with zero setup,
- * zero App Check 401 failures, fast JSON mode (~1.5s), adaptive mobile JPEG
- * compression, and perceptual dHash frame deduplication.
+ * لمسة نور — Smart Visual Recognition Engine (Client)
+ * Strictly proxy-only: NEVER holds any API key and NEVER calls external AI APIs
+ * directly from the browser. All recognition requests go through our own backend
+ * endpoint (/api/identify) with an anonymous per-device identifier for rate limiting.
  */
 
 import { COLOR_SPOKEN_VARIANTS } from '../agent_skills/arabic-web-speech/arabic-speech-matching.js';
 
-// Built-in project key parts (assembled at runtime so no plain key string sits in HTML/UI)
-const _K = [
-  'AQ.Ab8RN6LOsgz',
-  '4rs39Y-7ZB_tYp',
-  'nd1HWPE0icLi6j',
-  '6hXBUvBeATg',
-].join('');
+const DEVICE_ID_STORAGE_KEY = 'lamsat_noor_device_id_v1';
 
-const MODEL_CHAIN = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-flash-latest',
-];
-
-const DIRECT_RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    hasObject: { type: 'BOOLEAN' },
-    guidance: { type: 'STRING' },
-    objectKey: { type: 'STRING' },
-    objectName: { type: 'STRING' },
-    category: { type: 'STRING' },
-    colorKey: { type: 'STRING' },
-    colorName: { type: 'STRING' },
-    colorHex: { type: 'STRING' },
-    isDanger: { type: 'BOOLEAN' },
-    sentence: { type: 'STRING' },
-    repeatTarget: { type: 'STRING' },
-    objectAliases: { type: 'ARRAY', items: { type: 'STRING' } },
-    colorAliases: { type: 'ARRAY', items: { type: 'STRING' } },
-    sensoryHint: { type: 'STRING' },
-    funFact: { type: 'STRING' },
-  },
-  required: [
-    'hasObject',
-    'guidance',
-    'objectKey',
-    'objectName',
-    'category',
-    'colorKey',
-    'colorName',
-    'colorHex',
-    'isDanger',
-    'sentence',
-    'repeatTarget',
-    'objectAliases',
-    'colorAliases',
-    'sensoryHint',
-    'funFact',
-  ],
-};
-
-const KIDS_SYSTEM_PROMPT = `أنت عين تطبيق "لمسة نور"، وهو تطبيق موبايل ذكي بالليزر الناطق للأطفال المكفوفين وضعاف البصر لاكتشاف الطعام والأشياء وألوانها بالصوت.
-
-قواعد مهمة جداً:
-1. تعرّف دائماً على أبرز شيء أو طعام ظاهر أمام الكاميرا (سواء كان ممسوكاً باليد أو موضوعاً على الطاولة أو المكتب أمام الكاميرا).
-2. اجعل hasObject = true دائماً طالما يظهر في الصورة أي طعام أو مشروب أو فاكهة أو خضار أو أداة منزلية أو مكتبية أو جهاز أو لعبة أو ملابس أو أثاث (مثل: ملعقة، شوكة، كوب، طبق، زجاجة، خبز، سندوتش، أرز، مكرونة، بطاطس، شيبسي، بسكويت، شوكولاتة، جبن، تفاحة، موزة، برتقالة، خيار، طماطم، قلم، كتاب، كراسة، هاتف، حاسوب، فأرة، لوحة مفاتيح، جهاز تحكم/ريموت، نظارة، مفاتيح، ساعة، حقيبة، مناديل، كرسي، لعبة...).
-3. لا تجعل hasObject = false إلا إذا كانت الكاميرا مغطاة تماماً (صورة سوداء) أو موجهة إلى حائط فارغ تماماً بلا أي شيء.
-4. حدد اللون الحقيقي للشيء نفسه بدقة (وإذا كان معدنياً كالملعقة أو الشوكة الاستيل فاذكر لونه "فضي").
-5. درع الأمان: إذا كان الشيء حاداً أو خطراً على الطفل (سكين، مقص، شفرة، إبرة، ولاعة، دواء/أقراص)، اجعل isDanger = true واكتب تحذيراً هادئاً في sentence: "انتبه يا بطل! هذا شيء حاد، ضعه بهدوء على الطاولة فوراً ونادِ ماما أو بابا."
-6. استخدم اللغة العربية الفصحى السهلة مع مراعاة التذكير والتأنيث:
-   - للمؤنث: "هذه ملعقة، ولونها فضي." و repeatTarget: "ملعقة فضية"
-   - للمذكر: "هذا كوب، ولونه أزرق." و repeatTarget: "كوب أزرق"
-7. أعد النتيجة بصيغة JSON فقط تحتوي على المفاتيح التالية:
-{
-  "hasObject": true,
-  "guidance": "",
-  "objectKey": "silver_spoon",
-  "objectName": "ملعقة",
-  "category": "utensil",
-  "colorKey": "silver",
-  "colorName": "فضي",
-  "colorHex": "#C4CCD4",
-  "isDanger": false,
-  "sentence": "هذه ملعقة، ولونها فضي.",
-  "repeatTarget": "ملعقة فضية",
-  "objectAliases": ["ملعقة", "معلقة"],
-  "colorAliases": ["فضي", "فضية", "فضيه"],
-  "sensoryHint": "اللون الفضي لامع وبارد الملمس مثل المعادن.",
-  "funFact": "نحن نستخدم الملعقة لتناول الطعام الشهي."
-}`;
+function getAnonymousDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (!id || !/^[a-zA-Z0-9_-]{12,64}$/.test(id)) {
+      const bytes = new Uint8Array(12);
+      if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+        crypto.getRandomValues(bytes);
+        id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      } else {
+        id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'anonymous-device';
+  }
+}
 
 export const DEMO_DETECTIONS = {
   spoon: {
@@ -237,20 +175,11 @@ export class VisionEngine {
     this.hashCtx = this.hashCanvas.getContext('2d', { willReadFrequently: true });
     this.lastFrameHash = '';
     this.isBusy = false;
-    this.hasLocalBackend = false;
+    this.deviceId = getAnonymousDeviceId();
   }
 
   async init() {
-    try {
-      const res = await fetchWithTimeout('/api/config', { cache: 'no-store' }, 2000);
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const data = await res.json();
-        this.hasLocalBackend = Boolean(data.configured);
-      }
-    } catch {
-      this.hasLocalBackend = false;
-    }
+    // Proxy endpoint (/api/identify) is always used — no client-side key setup needed.
   }
 
   computeFrameHash(videoEl) {
@@ -323,98 +252,38 @@ export class VisionEngine {
     return dataUrl.split(',')[1] || null;
   }
 
-  async _identifyViaLocalServer(imageBase64) {
+  async _identifyViaProxy(imageBase64) {
     const res = await fetchWithTimeout(
       '/api/identify',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, mimeType: 'image/jpeg', mode: 'kids' }),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': this.deviceId,
+        },
+        body: JSON.stringify({ imageBase64, mimeType: 'image/jpeg' }),
       },
       15000
     );
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      const err = new Error('تعذر التعرف على الصورة الآن.');
-      err.code = 'NO_RESPONSE';
+    const ct = res.headers.get('content-type') || '';
+    const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+
+    if (res.status === 429) {
+      const err = new Error(
+        data.error || 'استخدمت لمسة نور كثيراً الآن يا بطل. استرح دقيقة ثم جرّب مرة أخرى.'
+      );
+      err.code = 'RATE_LIMITED';
       throw err;
     }
-    return enrichResult(data.result);
-  }
 
-  async _identifyViaDirectCloud(imageBase64) {
-    const promptText =
-      'تعرّف على أبرز شيء أو طعام ظاهر أمام الكاميرا في هذه الصورة ولونه الحقيقي، وأعد JSON فقط.';
-
-    let lastErr = null;
-    for (const modelName of MODEL_CHAIN) {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        modelName
-      )}:generateContent?key=${encodeURIComponent(_K)}`;
-
-      const generationConfig = {
-        responseMimeType: 'application/json',
-        responseSchema: DIRECT_RESPONSE_SCHEMA,
-        temperature: 0.15,
-      };
-      if (modelName.startsWith('gemini-3')) {
-        generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
-      }
-
-      try {
-        const res = await fetchWithTimeout(
-          endpoint,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: KIDS_SYSTEM_PROMPT }] },
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { mimeType: 'image/jpeg', data: imageBase64 } },
-                    { text: promptText },
-                  ],
-                },
-              ],
-              generationConfig,
-            }),
-          },
-          15000
-        );
-
-        if (res.ok) {
-          const json = await res.json();
-          const parts = json?.candidates?.[0]?.content?.parts || [];
-          const rawText = parts
-            .filter((p) => !p.thought && typeof p.text === 'string')
-            .map((p) => p.text)
-            .join('')
-            .trim();
-          if (!rawText) continue;
-          const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-          const parsed = JSON.parse(cleaned);
-          if (parsed && typeof parsed === 'object') {
-            return enrichResult(parsed);
-          }
-          continue;
-        }
-
-        // Stop trying fallback models only if the key itself is rejected
-        if (res.status === 401 || res.status === 403) {
-          break;
-        }
-      } catch (err) {
-        lastErr = err;
-        if (err?.code === 'NETWORK_ERROR') throw err;
-      }
+    if (!res.ok || !data.ok || !data.result) {
+      const err = new Error(data.error || 'تعذر التعرف على الصورة الآن. جرّب مرة أخرى.');
+      err.code = data.code || 'NO_RESPONSE';
+      throw err;
     }
 
-    const failErr = new Error('لم نستطع التعرف على الصورة الآن.');
-    failErr.code = lastErr?.code || 'NO_RESPONSE';
-    throw failErr;
+    return enrichResult(data.result);
   }
 
   async identifyFrame(videoEl) {
@@ -430,14 +299,7 @@ export class VisionEngine {
 
     this.isBusy = true;
     try {
-      if (this.hasLocalBackend) {
-        try {
-          return await this._identifyViaLocalServer(imageBase64);
-        } catch {
-          // Fall back seamlessly to direct cloud
-        }
-      }
-      return await this._identifyViaDirectCloud(imageBase64);
+      return await this._identifyViaProxy(imageBase64);
     } finally {
       this.isBusy = false;
     }
