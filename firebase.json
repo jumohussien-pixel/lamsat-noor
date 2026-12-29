@@ -28,6 +28,7 @@
       "agent_skills/coco-ssd/**",
       "agent_skills/frontend-design/**",
       "agent_skills/mobile-speed-stability/**",
+      "agent_skills/edge-tts/**",
       "agent_skills/arabic-web-speech/SKILL.md",
       "*.zip",
       "*.pdf",

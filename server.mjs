@@ -3,7 +3,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { GeminiVisionServer } from './src/gemini-vision-server.mjs';
+
+const localTtsCache = new Map();
+
+async function synthesizeLocalEdgeTts(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (localTtsCache.has(clean)) return localTtsCache.get(clean);
+  const tts = new MsEdgeTTS();
+  await tts.setMetadata('ar-EG-SalmaNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  const { audioStream } = tts.toStream(clean, { rate: '-12%', pitch: '+2Hz', volume: '+0%' });
+  const chunks = [];
+  for await (const chunk of audioStream) chunks.push(chunk);
+  tts.close();
+  const buf = Buffer.concat(chunks);
+  if (buf.length > 100) {
+    localTtsCache.set(clean, buf);
+    if (localTtsCache.size > 60) localTtsCache.delete(localTtsCache.keys().next().value);
+  }
+  return buf;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8080;
@@ -138,6 +158,31 @@ async function handleApi(req, res, urlPath) {
   if (urlPath === '/api/config' && req.method === 'GET') {
     vision.reloadConfig();
     return sendJson(res, 200, { configured: vision.getStatus().configured }, corsHeaders);
+  }
+
+  if (urlPath === '/api/tts' && req.method === 'POST') {
+    const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || 'local';
+    const ipLimit = checkRateLimit(`tts:${ip}`);
+    if (!ipLimit.allowed) {
+      return sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, { ...corsHeaders, 'Retry-After': String(ipLimit.retryAfterSec) });
+    }
+    try {
+      const body = await readJsonBody(req);
+      const text = String(body.text || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 400) return sendJson(res, 400, { ok: false, error: 'النص غير صالح.' }, corsHeaders);
+      const mp3 = await synthesizeLocalEdgeTts(text);
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        ...corsHeaders,
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': mp3.length,
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(mp3);
+      return;
+    } catch {
+      return sendJson(res, 502, { ok: false, code: 'TTS_UNAVAILABLE', error: 'تعذر توليد الصوت حالياً.' }, corsHeaders);
+    }
   }
 
   if (urlPath === '/api/identify' && req.method === 'POST') {

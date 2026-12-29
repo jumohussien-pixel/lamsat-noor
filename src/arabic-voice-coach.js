@@ -1,13 +1,11 @@
 /**
- * NoorLaser - Modern Standard Arabic Voice Coach (TTS + patient STT)
+ * لمسة نور — Egyptian Arabic Voice Coach (Edge Neural TTS ar-EG-SalmaNeural + Browser Fallback + Patient STT)
  *
- * Key behaviour (fixes the "it never waits for the child" problem):
- *  - speak() resolves ONLY after the browser has truly finished talking.
- *  - listen() waits patiently (up to waitForSpeechMs) for the child to START talking,
- *    auto-restarts the recognizer if the browser stops early, and ends only after
- *    the child has been silent for silenceAfterSpeechMs.
- *  - Errors are reported clearly ('denied', 'network', 'unsupported') instead of
- *    silently skipping ahead.
+ * Key behaviour:
+ *  - Fetches warm Egyptian Arabic MP3 from /api/tts (Cloudflare Worker) with client cache.
+ *  - Automatically falls back to browser SpeechSynthesis if offline, endpoint fails, or audio playback is blocked.
+ *  - speak() resolves ONLY after audio/speech truly finishes (or is cancelled/muted).
+ *  - listen() waits patiently for the child to speak with auto-restart.
  */
 
 import {
@@ -17,6 +15,36 @@ import {
 import { evaluateChildRepetition } from '../agent_skills/arabic-web-speech/arabic-speech-matching.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const PROD_TTS_URL = 'https://lamsat-noor-proxy.gamalhussien2407.workers.dev/api/tts';
+const DEVICE_ID_STORAGE_KEY = 'lamsat_noor_device_id_v1';
+const MAX_CLIENT_TTS_CACHE = 60;
+
+function getTtsEndpoint() {
+  if (typeof window === 'undefined') return PROD_TTS_URL;
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return '/api/tts';
+  return PROD_TTS_URL;
+}
+
+function getAnonymousDeviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (!id || !/^[a-zA-Z0-9_-]{12,64}$/.test(id)) {
+      const bytes = new Uint8Array(12);
+      if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+        crypto.getRandomValues(bytes);
+        id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      } else {
+        id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'anonymous-device';
+  }
+}
 
 export class ArabicVoiceCoach {
   constructor() {
@@ -29,10 +57,17 @@ export class ArabicVoiceCoach {
     this.selectedVoice = null;
     this.isMuted = false;
     this.micPermission = 'unknown'; // unknown | granted | denied
+    this.deviceId = getAnonymousDeviceId();
+    this.ttsEndpointOverride = null;
+    this.lastVoiceEngine = 'none'; // 'edge-tts' | 'browser-fallback' | 'none'
 
     this._speakToken = 0;
-    this._currentUtterance = null; // keep a reference (Chrome bug: GC'd utterances never fire onend)
+    this._currentUtterance = null;
+    this._currentAudio = null;
+    this._currentAudioUrl = null;
+    this._currentAbort = null;
     this._cancelListen = null;
+    this._audioCache = new Map(); // normalizedText -> Blob
 
     this._initVoices();
   }
@@ -48,10 +83,6 @@ export class ArabicVoiceCoach {
     }
   }
 
-  /**
-   * Checks/requests microphone permission smartly without spamming prompts on devices
-   * where the user already denied permission (unless forceRetry is true).
-   */
   async ensureMicPermission(forceRetry = false) {
     if (this.micPermission === 'granted') return true;
 
@@ -67,7 +98,7 @@ export class ArabicVoiceCoach {
           return false;
         }
       } catch {
-        // Permissions API for microphone is not supported in all browsers (e.g. Safari)
+        // Permissions API for microphone is not supported in all browsers
       }
     }
 
@@ -90,10 +121,42 @@ export class ArabicVoiceCoach {
     }
   }
 
+  _stopAudioPlayback() {
+    if (this._currentAbort) {
+      try {
+        this._currentAbort.abort();
+      } catch {
+        // ignore
+      }
+      this._currentAbort = null;
+    }
+    if (this._currentAudio) {
+      try {
+        this._currentAudio.onended = null;
+        this._currentAudio.onerror = null;
+        this._currentAudio.pause();
+        this._currentAudio.removeAttribute('src');
+        this._currentAudio.load();
+      } catch {
+        // ignore
+      }
+      this._currentAudio = null;
+    }
+    if (this._currentAudioUrl) {
+      try {
+        URL.revokeObjectURL(this._currentAudioUrl);
+      } catch {
+        // ignore
+      }
+      this._currentAudioUrl = null;
+    }
+  }
+
   setMuted(muted) {
     this.isMuted = Boolean(muted);
     if (this.isMuted) {
       this._speakToken += 1;
+      this._stopAudioPlayback();
       if (this.synth) this.synth.cancel();
     }
   }
@@ -106,23 +169,110 @@ export class ArabicVoiceCoach {
     if (this._cancelListen) this._cancelListen();
   }
 
-  /**
-   * Stops any ongoing speech or microphone listening cleanly.
-   */
   stopAll() {
     this._speakToken += 1;
+    this._stopAudioPlayback();
     if (this.synth) this.synth.cancel();
     this.cancelListening();
   }
 
-  /**
-   * Speaks text sentence by sentence and resolves only when speaking has really finished.
-   */
-  async speak(text, mode = 'kids') {
-    if (!text || this.isMuted || !this.synth) return;
-    const token = ++this._speakToken;
+  async _fetchEdgeTtsBlob(text, token) {
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!cleanText || cleanText.length > 400) return null;
+
+    const cached = this._audioCache.get(cleanText);
+    if (cached) return cached;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+    const controller = new AbortController();
+    this._currentAbort = controller;
+    const timer = setTimeout(() => controller.abort(), 6500);
+
+    try {
+      const endpoint = this.ttsEndpointOverride || getTtsEndpoint();
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': this.deviceId,
+        },
+        body: JSON.stringify({ text: cleanText }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok || token !== this._speakToken || this.isMuted) return null;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('audio/')) return null;
+
+      const blob = await res.blob();
+      if (!blob || blob.size < 100) return null;
+
+      this._audioCache.set(cleanText, blob);
+      if (this._audioCache.size > MAX_CLIENT_TTS_CACHE) {
+        const oldest = this._audioCache.keys().next().value;
+        if (oldest) this._audioCache.delete(oldest);
+      }
+      return blob;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (this._currentAbort === controller) this._currentAbort = null;
+    }
+  }
+
+  _playAudioBlob(blob, token) {
+    return new Promise((resolve) => {
+      if (this.isMuted || token !== this._speakToken) {
+        resolve(true);
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.src = objectUrl;
+      this._currentAudio = audio;
+      this._currentAudioUrl = objectUrl;
+
+      let settled = false;
+      const finish = (playedOk) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        if (this._currentAudio === audio) {
+          audio.onended = null;
+          audio.onerror = null;
+          this._currentAudio = null;
+        }
+        if (this._currentAudioUrl === objectUrl) {
+          this._currentAudioUrl = null;
+        }
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
+        }
+        resolve(playedOk);
+      };
+
+      const hardTimer = setTimeout(() => finish(true), 25000);
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.catch(() => finish(false));
+      }
+    });
+  }
+
+  async _speakWithBrowserFallback(text, token) {
+    if (!this.synth || this.isMuted || token !== this._speakToken) return;
+    this.lastVoiceEngine = 'browser-fallback';
     this.synth.cancel();
-    await delay(60);
+    await delay(50);
 
     const sentences = String(text)
       .split(/(?<=[.!؟?])\s+/)
@@ -131,7 +281,7 @@ export class ArabicVoiceCoach {
 
     for (let i = 0; i < sentences.length; i++) {
       if (this.isMuted || token !== this._speakToken) return;
-      await this._speakOne(sentences[i], token);
+      await this._speakOneBrowser(sentences[i], token);
       if (this.isMuted || token !== this._speakToken) return;
       if (i < sentences.length - 1) {
         await delay(ARABIC_SPEECH_CONFIG.pauseBetweenSentencesMs);
@@ -139,7 +289,34 @@ export class ArabicVoiceCoach {
     }
   }
 
-  _speakOne(text, token) {
+  /**
+   * Speaks text with natural Egyptian Edge TTS (ar-EG-SalmaNeural),
+   * falling back automatically to browser SpeechSynthesis on any network/audio issue.
+   */
+  async speak(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean || this.isMuted) return;
+
+    const token = ++this._speakToken;
+    this._stopAudioPlayback();
+    if (this.synth) this.synth.cancel();
+
+    const blob = await this._fetchEdgeTtsBlob(clean, token);
+    if (this.isMuted || token !== this._speakToken) return;
+
+    if (blob) {
+      const playedOk = await this._playAudioBlob(blob, token);
+      if (this.isMuted || token !== this._speakToken) return;
+      if (playedOk) {
+        this.lastVoiceEngine = 'edge-tts';
+        return;
+      }
+    }
+
+    await this._speakWithBrowserFallback(clean, token);
+  }
+
+  _speakOneBrowser(text, token) {
     return new Promise((resolve) => {
       if (this.isMuted || token !== this._speakToken) {
         resolve();
@@ -148,7 +325,7 @@ export class ArabicVoiceCoach {
       const profile = ARABIC_SPEECH_CONFIG.kidsVoice;
 
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = this.selectedVoice?.lang || 'ar-SA';
+      utterance.lang = this.selectedVoice?.lang || 'ar-EG';
       if (this.selectedVoice) utterance.voice = this.selectedVoice;
       utterance.rate = profile.rate;
       utterance.pitch = profile.pitch;
@@ -171,7 +348,6 @@ export class ArabicVoiceCoach {
         started = true;
       };
       utterance.onend = () => {
-        // Wait until the engine is really silent before continuing
         const check = () => {
           if (!this.synth.speaking || token !== this._speakToken) finish();
           else setTimeout(check, 80);
@@ -184,11 +360,9 @@ export class ArabicVoiceCoach {
         if (token !== this._speakToken) return finish();
         const silent = !this.synth.speaking && !this.synth.pending;
         if (started && silent) finish();
-        // No Arabic voice ever started on this device
         if (!started && silent && Date.now() - startedAt > 2500) finish();
       }, 250);
 
-      // Generous safety net only (never cuts speech short in normal conditions)
       const hardTimer = setTimeout(finish, 4000 + text.length * 220);
 
       this.synth.speak(utterance);
@@ -246,12 +420,10 @@ export class ArabicVoiceCoach {
       const cancel = () => finish('cancelled');
       this._cancelListen = cancel;
 
-      // Nobody spoke within the patient waiting window
       const waitTimer = setTimeout(() => {
         if (!heard) finish('no-speech');
       }, cfg.micStartDelayMs + cfg.waitForSpeechMs);
 
-      // Absolute safety cap
       const hardTimer = setTimeout(
         () => finish(heard ? 'ok' : 'no-speech'),
         cfg.micStartDelayMs + cfg.waitForSpeechMs + 9000
@@ -300,7 +472,6 @@ export class ArabicVoiceCoach {
           } else if (err === 'network') {
             finish('network');
           }
-          // 'no-speech' / 'aborted' are handled by onend (we restart and keep waiting)
         };
 
         recognition.onend = () => {
@@ -309,7 +480,6 @@ export class ArabicVoiceCoach {
             finish('ok');
             return;
           }
-          // Browser stopped early: keep waiting patiently for the child
           const elapsed = Date.now() - startedAt;
           if (elapsed < cfg.micStartDelayMs + cfg.waitForSpeechMs - 300 && restarts < 15) {
             restarts += 1;
@@ -330,10 +500,6 @@ export class ArabicVoiceCoach {
     });
   }
 
-  /**
-   * Evaluates the child's repetition against the detected object & color.
-   * Returns 'exact' | 'object' | 'color' | 'wrong' | 'none'
-   */
   evaluate(listenResult, detection) {
     const texts = [listenResult.transcript, ...(listenResult.candidates || [])];
     return evaluateChildRepetition(texts, detection.objectAliases, detection.colorAliases);
