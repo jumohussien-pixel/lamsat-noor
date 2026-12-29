@@ -229,7 +229,8 @@ const server = http.createServer(async (req, res) => {
         seg.startsWith('.') ||
         seg === 'node_modules' ||
         seg === 'video_production' ||
-        seg === 'functions'
+        seg === 'functions' ||
+        seg === 'worker'
     ) ||
     (segments.length === 1 && blockedRootFiles.has(segments[0])) ||
     decodedPath.includes('gemini-vision-server.mjs');

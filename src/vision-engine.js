@@ -8,6 +8,14 @@
 import { COLOR_SPOKEN_VARIANTS } from '../agent_skills/arabic-web-speech/arabic-speech-matching.js';
 
 const DEVICE_ID_STORAGE_KEY = 'lamsat_noor_device_id_v1';
+const PROD_PROXY_URL = 'https://lamsat-noor-proxy.gamalhussien2407.workers.dev/api/identify';
+
+function getIdentifyEndpoint() {
+  if (typeof window === 'undefined') return PROD_PROXY_URL;
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return '/api/identify';
+  return PROD_PROXY_URL;
+}
 
 function getAnonymousDeviceId() {
   try {
@@ -254,7 +262,7 @@ export class VisionEngine {
 
   async _identifyViaProxy(imageBase64) {
     const res = await fetchWithTimeout(
-      '/api/identify',
+      getIdentifyEndpoint(),
       {
         method: 'POST',
         headers: {

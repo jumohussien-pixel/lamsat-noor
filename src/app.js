@@ -4,7 +4,7 @@
  */
 
 import { LaserScannerEngine } from './laser-scanner-engine.js';
-import { VisionEngine, createDemoDetection } from './vision-engine.js';
+import { VisionEngine, createDemoDetection } from './vision-engine.js?v=11';
 import { ArabicVoiceCoach } from './arabic-voice-coach.js';
 import { ARABIC_SPEECH_CONFIG } from '../agent_skills/arabic-web-speech/arabic-speech-config.js';
 import {
