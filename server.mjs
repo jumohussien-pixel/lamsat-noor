@@ -12,8 +12,8 @@ async function synthesizeLocalEdgeTts(text) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (localTtsCache.has(clean)) return localTtsCache.get(clean);
   const tts = new MsEdgeTTS();
-  await tts.setMetadata('ar-EG-SalmaNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-  const { audioStream } = tts.toStream(clean, { rate: '-12%', pitch: '+2Hz', volume: '+0%' });
+  await tts.setMetadata('ar-SA-ZariyahNeural', OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+  const { audioStream } = tts.toStream(clean, { rate: '-4%', pitch: '+0Hz', volume: '+0%' });
   const chunks = [];
   for await (const chunk of audioStream) chunks.push(chunk);
   tts.close();

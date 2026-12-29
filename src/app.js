@@ -4,8 +4,8 @@
  */
 
 import { LaserScannerEngine } from './laser-scanner-engine.js';
-import { VisionEngine, createDemoDetection } from './vision-engine.js?v=12';
-import { ArabicVoiceCoach } from './arabic-voice-coach.js?v=12';
+import { VisionEngine, createDemoDetection } from './vision-engine.js?v=13';
+import { ArabicVoiceCoach } from './arabic-voice-coach.js?v=13';
 import { ARABIC_SPEECH_CONFIG } from '../agent_skills/arabic-web-speech/arabic-speech-config.js';
 import {
   loadSavedAppState,
@@ -269,7 +269,7 @@ function showWelcomeScreen(stopCameraToo = false, announce = false) {
   persistNow();
 
   if (announce) {
-    voice.speak('رِجِعْنَا لِلصَّفْحَة الرَّئِيسِيَّة فِي لَمْسَة نُور. دُوس ابْدَأ عَشَان نِكَمِّل.');
+    voice.speak('عدنا إلى الصفحة الرئيسية في لمسة نور. اضغط ابدأ للمتابعة.');
   }
 }
 
@@ -327,7 +327,7 @@ async function teacherConfirmFlow(myCycle, reason) {
 
 async function runRepeatCoaching(detection, myCycle, forceMicRetry = false) {
   const maxAttempts = ARABIC_SPEECH_CONFIG.maxRepeatAttempts;
-  let prompt = `دُورَك دِلْوَقْتِي يَا بَطَل. قُول وَرَايَا: ${detection.repeatTarget}.`;
+  let prompt = `دورك الآن يا بطل. قل ورائي: ${detection.repeatTarget}.`;
 
   const micReady = voice.supportsListening() && (await voice.ensureMicPermission(forceMicRetry));
   if (!isCurrent(myCycle)) return { cancelled: true };
@@ -390,11 +390,11 @@ async function runRepeatCoaching(detection, myCycle, forceMicRetry = false) {
       : 'لم أسمع صوتاً بعد';
 
     if (verdict === 'color') {
-      prompt = `بْرَافُو، قُلْت اللُّون صَحّ! وَدِلْوَقْتِي قُول اسْم الحَاجَة: ${detection.objectName}.`;
+      prompt = `أحسنت، قلت اللون صح! والآن قل اسم الشيء: ${detection.objectName}.`;
     } else if (verdict === 'wrong') {
-      prompt = `سِمِعْتَك يَا بَطَل، مُحَاوَلَة جَمِيلَة! يَلَّا نْقُولْهَا مَعَ بَعْض بِشْوِيش: ${detection.repeatTarget}.`;
+      prompt = `سمعتك يا بطل، محاولة جميلة! هيا نقولها معاً ببطء: ${detection.repeatTarget}.`;
     } else {
-      prompt = `أَنَا مِسْتَنِّيك يَا بَطَل، خُد وَقْتَك. قُول: ${detection.repeatTarget}.`;
+      prompt = `أنا منتظرك يا بطل، خذ وقتك. قل: ${detection.repeatTarget}.`;
     }
   }
 
@@ -416,7 +416,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
     appState.lastCompletedTime = Date.now();
 
     if (appState.cameraActive) {
-      await voice.speak('حُطّ حَاجَة جِدِيدَة قُدَّام لَمْسَة نُور.');
+      await voice.speak('ضع شيئاً جديداً أمام لمسة نور.');
       if (!isCurrent(myCycle)) return;
       resumeScanning(false);
     } else if (options.isDemo) {
@@ -467,7 +467,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
     await delay(600);
     if (!isCurrent(myCycle)) return;
     await voice.speak(
-      `شَاطِر! إِنْتَ قُلْت صَحّ: ${detection.repeatTarget}. بْرَافُو يَا بَطَل، وَكَسِبْت نِجْمَة جِدِيدَة. ${detection.funFact}`
+      `شاطر! أنت قلت صح: ${detection.repeatTarget}. أحسنت يا بطل، وحصلت على نجمة جديدة. ${detection.funFact}`
     );
   } else if (outcome.skipped) {
     setPhase('LOCKED', 'تم التخطي');
@@ -478,7 +478,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
     DOM.childSpeechText.textContent = 'لا بأس، سنتدرب عليها مرة أخرى';
     addDiscoveryToHistory(detection, false);
     await voice.speak(
-      `مَفِيش مُشْكِلَة يَا بَطَل، هَنِتْدَرَّب عَلِيهَا تَانِي. دِي هِيَّ: ${detection.repeatTarget}.`
+      `لا بأس يا بطل، سنتدرب عليها مرة أخرى. هذه هي: ${detection.repeatTarget}.`
     );
   }
   if (!isCurrent(myCycle)) return;
@@ -504,7 +504,7 @@ function resumeScanning(announce = false) {
   laser.startSonarLoop(() => appState.currentProximity, 1250);
 
   if (announce) {
-    voice.speak('الكَامِيرَا جَاهْزَة، حُطّ أَيّ أَكْل أَوْ حَاجَة قُدَّام لَمْسَة نُور.');
+    voice.speak('الكاميرا جاهزة، ضع أي طعام أو شيء أمام لمسة نور.');
   }
 }
 
@@ -718,7 +718,7 @@ DOM.btnWelcomeStart.addEventListener('click', () => {
   laser.initAudio();
   laser.playLockSound();
   showMainScreen();
-  voice.speak('أَهْلاً بِيك يَا بَطَل فِي لَمْسَة نُور.');
+  voice.speak('أهلاً بك يا بطل في لمسة نور.');
 });
 
 DOM.btnGoHome.addEventListener('click', () => {

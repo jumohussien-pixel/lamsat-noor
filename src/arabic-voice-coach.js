@@ -18,7 +18,8 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const PROD_TTS_URL = 'https://lamsat-noor-proxy.gamalhussien2407.workers.dev/api/tts';
 const DEVICE_ID_STORAGE_KEY = 'lamsat_noor_device_id_v1';
-const MAX_CLIENT_TTS_CACHE = 60;
+const PERSISTENT_AUDIO_CACHE = 'lamsat-noor-fusha-audio-v1';
+const MAX_CLIENT_TTS_CACHE = 80;
 
 function getTtsEndpoint() {
   if (typeof window === 'undefined') return PROD_TTS_URL;
@@ -176,18 +177,59 @@ export class ArabicVoiceCoach {
     this.cancelListening();
   }
 
-  async _fetchEdgeTtsBlob(text, token) {
+  async _readPersistentAudio(cleanText) {
+    if (typeof caches === 'undefined') return null;
+    try {
+      const cache = await caches.open(PERSISTENT_AUDIO_CACHE);
+      const hit = await cache.match(`/__tts/${encodeURIComponent(cleanText)}`);
+      if (!hit) return null;
+      const blob = await hit.blob();
+      if (!blob || blob.size < 200) return null;
+      return {
+        blob,
+        engine: hit.headers.get('X-TTS-Engine') || 'gemini-tts',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async _writePersistentAudio(cleanText, blob, engine) {
+    if (typeof caches === 'undefined') return;
+    try {
+      const cache = await caches.open(PERSISTENT_AUDIO_CACHE);
+      await cache.put(
+        `/__tts/${encodeURIComponent(cleanText)}`,
+        new Response(blob, {
+          headers: {
+            'Content-Type': blob.type || 'audio/wav',
+            'X-TTS-Engine': engine,
+          },
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  async _fetchStudioTtsBlob(text, token) {
     const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
     if (!cleanText || cleanText.length > 400) return null;
 
     const cached = this._audioCache.get(cleanText);
     if (cached) return cached;
 
+    const diskCached = await this._readPersistentAudio(cleanText);
+    if (diskCached) {
+      this._audioCache.set(cleanText, diskCached);
+      return diskCached;
+    }
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
     const controller = new AbortController();
     this._currentAbort = controller;
-    const timer = setTimeout(() => controller.abort(), 6500);
+    const timer = setTimeout(() => controller.abort(), 11500);
 
     try {
       const endpoint = this.ttsEndpointOverride || getTtsEndpoint();
@@ -205,15 +247,20 @@ export class ArabicVoiceCoach {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('audio/')) return null;
 
+      const engine = res.headers.get('x-tts-engine') || 'gemini-tts';
       const blob = await res.blob();
-      if (!blob || blob.size < 100) return null;
+      if (!blob || blob.size < 200) return null;
 
-      this._audioCache.set(cleanText, blob);
+      const item = { blob, engine };
+      this._audioCache.set(cleanText, item);
       if (this._audioCache.size > MAX_CLIENT_TTS_CACHE) {
         const oldest = this._audioCache.keys().next().value;
         if (oldest) this._audioCache.delete(oldest);
       }
-      return blob;
+      if (engine === 'gemini-tts') {
+        this._writePersistentAudio(cleanText, blob, engine);
+      }
+      return item;
     } catch {
       return null;
     } finally {
@@ -290,7 +337,7 @@ export class ArabicVoiceCoach {
   }
 
   /**
-   * Speaks text with natural Egyptian Edge TTS (ar-EG-SalmaNeural),
+   * Speaks text with studio Arabic Fusha (Gemini Aoede -> Edge Zariyah fallback),
    * falling back automatically to browser SpeechSynthesis on any network/audio issue.
    */
   async speak(text) {
@@ -301,14 +348,14 @@ export class ArabicVoiceCoach {
     this._stopAudioPlayback();
     if (this.synth) this.synth.cancel();
 
-    const blob = await this._fetchEdgeTtsBlob(clean, token);
+    const item = await this._fetchStudioTtsBlob(clean, token);
     if (this.isMuted || token !== this._speakToken) return;
 
-    if (blob) {
-      const playedOk = await this._playAudioBlob(blob, token);
+    if (item && item.blob) {
+      const playedOk = await this._playAudioBlob(item.blob, token);
       if (this.isMuted || token !== this._speakToken) return;
       if (playedOk) {
-        this.lastVoiceEngine = 'edge-tts';
+        this.lastVoiceEngine = item.engine || 'gemini-tts';
         return;
       }
     }
@@ -325,7 +372,7 @@ export class ArabicVoiceCoach {
       const profile = ARABIC_SPEECH_CONFIG.kidsVoice;
 
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = this.selectedVoice?.lang || 'ar-EG';
+      utterance.lang = this.selectedVoice?.lang || 'ar-SA';
       if (this.selectedVoice) utterance.voice = this.selectedVoice;
       utterance.rate = profile.rate;
       utterance.pitch = profile.pitch;
