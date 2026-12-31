@@ -18,8 +18,28 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const PROD_TTS_URL = 'https://lamsat-noor-proxy.gamalhussien2407.workers.dev/api/tts';
 const DEVICE_ID_STORAGE_KEY = 'lamsat_noor_device_id_v1';
-const PERSISTENT_AUDIO_CACHE = 'lamsat-noor-fusha-audio-v1';
+const PERSISTENT_AUDIO_CACHE = 'lamsat-noor-audio-v14';
 const MAX_CLIENT_TTS_CACHE = 80;
+const CLOUD_TTS_TIMEOUT_MS = 4000; // Strict 4s timeout -> guaranteed browser fallback at 0.90 speed
+
+function base64ToBlob(b64, mimeType) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mimeType || 'audio/mpeg' });
+}
+
+function createSilentWavBlob() {
+  const buf = new ArrayBuffer(44);
+  const v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, 0, true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
 
 function getTtsEndpoint() {
   if (typeof window === 'undefined') return PROD_TTS_URL;
@@ -60,7 +80,10 @@ export class ArabicVoiceCoach {
     this.micPermission = 'unknown'; // unknown | granted | denied
     this.deviceId = getAnonymousDeviceId();
     this.ttsEndpointOverride = null;
-    this.lastVoiceEngine = 'none'; // 'edge-tts' | 'browser-fallback' | 'none'
+    this.lastVoiceEngine = 'none'; // 'gemini-tts' | 'edge-tts' | 'browser-fallback' | 'none'
+    this.lastVoiceName = '';
+    this._audioUnlocked = false;
+    this._sharedAudio = typeof Audio !== 'undefined' ? new Audio() : null;
 
     this._speakToken = 0;
     this._currentUtterance = null;
@@ -153,6 +176,63 @@ export class ArabicVoiceCoach {
     }
   }
 
+  /**
+   * Must be called synchronously inside a user tap/click handler on Android/iOS
+   * so subsequent async audio playback is never blocked by mobile autoplay policy.
+   */
+  unlockAudio() {
+    if (this._audioUnlocked || !this._sharedAudio) return;
+    this._audioUnlocked = true;
+    try {
+      const url = URL.createObjectURL(createSilentWavBlob());
+      this._sharedAudio.src = url;
+      this._sharedAudio.volume = 0.01;
+      const p = this._sharedAudio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (this._sharedAudio.src === url) {
+            this._sharedAudio.pause();
+          }
+          this._sharedAudio.volume = 1;
+          URL.revokeObjectURL(url);
+        }).catch(() => {
+          this._sharedAudio.volume = 1;
+          URL.revokeObjectURL(url);
+          this._audioUnlocked = false;
+        });
+      }
+    } catch {
+      this._audioUnlocked = false;
+    }
+  }
+
+  /**
+   * Immediate zero-network local cue inside a tap ("ثانية واحدة أشوفلك").
+   * Stopped instantaneously the moment the real reply arrives.
+   */
+  speakLocalInstant(text) {
+    if (!text || this.isMuted || !this.synth) return;
+    try {
+      this.synth.cancel();
+      const u = new SpeechSynthesisUtterance(String(text));
+      u.lang = this.selectedVoice?.lang || 'ar-EG';
+      if (this.selectedVoice) u.voice = this.selectedVoice;
+      u.rate = 0.95;
+      u.pitch = 1.02;
+      u.volume = 1.0;
+      this._currentUtterance = u;
+      this.synth.speak(u);
+    } catch {
+      // ignore
+    }
+  }
+
+  stopLocalFiller() {
+    if (this.synth) {
+      try { this.synth.cancel(); } catch {}
+    }
+  }
+
   setMuted(muted) {
     this.isMuted = Boolean(muted);
     if (this.isMuted) {
@@ -229,7 +309,7 @@ export class ArabicVoiceCoach {
 
     const controller = new AbortController();
     this._currentAbort = controller;
-    const timer = setTimeout(() => controller.abort(), 11500);
+    const timer = setTimeout(() => controller.abort(), CLOUD_TTS_TIMEOUT_MS);
 
     try {
       const endpoint = this.ttsEndpointOverride || getTtsEndpoint();
@@ -247,19 +327,18 @@ export class ArabicVoiceCoach {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('audio/')) return null;
 
-      const engine = res.headers.get('x-tts-engine') || 'gemini-tts';
+      const engine = res.headers.get('x-tts-engine') || 'edge-tts';
+      const voiceName = res.headers.get('x-tts-voice') || '';
       const blob = await res.blob();
       if (!blob || blob.size < 200) return null;
 
-      const item = { blob, engine };
+      const item = { blob, engine, voice: voiceName };
       this._audioCache.set(cleanText, item);
       if (this._audioCache.size > MAX_CLIENT_TTS_CACHE) {
         const oldest = this._audioCache.keys().next().value;
         if (oldest) this._audioCache.delete(oldest);
       }
-      if (engine === 'gemini-tts') {
-        this._writePersistentAudio(cleanText, blob, engine);
-      }
+      this._writePersistentAudio(cleanText, blob, engine);
       return item;
     } catch {
       return null;
@@ -277,7 +356,8 @@ export class ArabicVoiceCoach {
       }
 
       const objectUrl = URL.createObjectURL(blob);
-      const audio = new Audio();
+      const audio = this._sharedAudio || new Audio();
+      audio.volume = 1;
       audio.preload = 'auto';
       audio.src = objectUrl;
       this._currentAudio = audio;
@@ -313,6 +393,41 @@ export class ArabicVoiceCoach {
         playPromise.catch(() => finish(false));
       }
     });
+  }
+
+  /**
+   * Plays audio already bundled in the /api/identify response (zero extra network round-trip),
+   * falling back seamlessly to speak(text) -> browser SpeechSynthesis (rate 0.90) if missing or blocked.
+   */
+  async speakWithInlineAudio(text, inlineAudio) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean || this.isMuted) return;
+
+    if (inlineAudio && inlineAudio.base64) {
+      const token = ++this._speakToken;
+      this._stopAudioPlayback();
+      this.stopLocalFiller();
+      try {
+        const blob = base64ToBlob(inlineAudio.base64, inlineAudio.mimeType);
+        const engine = inlineAudio.engine || 'edge-tts';
+        const voiceName = inlineAudio.voice || '';
+        if (blob.size >= 200) {
+          this._audioCache.set(clean, { blob, engine, voice: voiceName });
+          this._writePersistentAudio(clean, blob, engine);
+          const playedOk = await this._playAudioBlob(blob, token);
+          if (this.isMuted || token !== this._speakToken) return;
+          if (playedOk) {
+            this.lastVoiceEngine = engine;
+            this.lastVoiceName = voiceName;
+            return;
+          }
+        }
+      } catch {
+        // fall through to normal speak()
+      }
+    }
+
+    await this.speak(clean);
   }
 
   async _speakWithBrowserFallback(text, token) {
@@ -355,7 +470,8 @@ export class ArabicVoiceCoach {
       const playedOk = await this._playAudioBlob(item.blob, token);
       if (this.isMuted || token !== this._speakToken) return;
       if (playedOk) {
-        this.lastVoiceEngine = item.engine || 'gemini-tts';
+        this.lastVoiceEngine = item.engine || 'edge-tts';
+        this.lastVoiceName = item.voice || '';
         return;
       }
     }

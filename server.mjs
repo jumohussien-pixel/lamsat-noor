@@ -13,7 +13,7 @@ async function synthesizeLocalEdgeTts(text) {
   if (localTtsCache.has(clean)) return localTtsCache.get(clean);
   const tts = new MsEdgeTTS();
   await tts.setMetadata('ar-SA-ZariyahNeural', OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-  const { audioStream } = tts.toStream(clean, { rate: '-4%', pitch: '+0Hz', volume: '+0%' });
+  const { audioStream } = tts.toStream(clean, { rate: '-9%', pitch: '+0Hz', volume: '+0%' });
   const chunks = [];
   for await (const chunk of audioStream) chunks.push(chunk);
   tts.close();

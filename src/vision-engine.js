@@ -40,34 +40,34 @@ export const DEMO_DETECTIONS = {
   spoon: {
     hasObject: true,
     className: 'silver_spoon',
-    objectName: 'ملعقة',
+    objectName: 'معلقة',
     category: 'utensil',
     colorKey: 'silver',
     colorName: 'فضي',
     colorHex: '#C4CCD4',
     isDanger: false,
-    sentence: 'هذه ملعقة، ولونها فضي.',
-    repeatTarget: 'ملعقة فضية',
+    sentence: 'دي معلقة حلوة ولونها فضي بيلمع.',
+    repeatTarget: 'معلقة فضي',
     objectAliases: ['ملعقة', 'معلقة', 'معلأة'],
     colorAliases: ['فضي', 'فضية', ...COLOR_SPOKEN_VARIANTS.silver],
-    sensoryHint: 'اللون الفضي لامع وبارد الملمس مثل المعادن والنجوم.',
-    funFact: 'نحن نستخدم الملعقة لتناول الطعام الشهي.',
+    sensoryHint: 'اللون الفضي بارد ولامع زي النجوم.',
+    funFact: 'بناكل بيها الأكل اللذيذ.',
   },
   cup: {
     hasObject: true,
     className: 'blue_cup',
-    objectName: 'كوب',
+    objectName: 'كوباية',
     category: 'utensil',
     colorKey: 'blue',
     colorName: 'أزرق',
     colorHex: '#3B82F6',
     isDanger: false,
-    sentence: 'هذا كوب، ولونه أزرق.',
-    repeatTarget: 'كوب أزرق',
+    sentence: 'دي كوباية ولونها أزرق هادي.',
+    repeatTarget: 'كوباية زرقا',
     objectAliases: ['كوب', 'كوباية', 'كباية', 'مج', 'فنجان'],
     colorAliases: ['أزرق', 'زرقاء', ...COLOR_SPOKEN_VARIANTS.blue],
-    sensoryHint: 'اللون الأزرق هادئ ومنعش مثل ماء البحر والسماء.',
-    funFact: 'نحن نشرب الماء والعصير في الكوب.',
+    sensoryHint: 'اللون الأزرق منعش زي مية البحر والسما.',
+    funFact: 'بنشرب فيها المية والعصير.',
   },
   apple: {
     hasObject: true,
@@ -78,39 +78,39 @@ export const DEMO_DETECTIONS = {
     colorName: 'أحمر',
     colorHex: '#EF4444',
     isDanger: false,
-    sentence: 'هذه تفاحة، ولونها أحمر.',
-    repeatTarget: 'تفاحة حمراء',
+    sentence: 'دي تفاحة مقرمشة ولونها أحمر جميل.',
+    repeatTarget: 'تفاحة حمرا',
     objectAliases: ['تفاحة', 'تفاح', 'تفاحه'],
     colorAliases: ['أحمر', 'حمراء', ...COLOR_SPOKEN_VARIANTS.red],
-    sensoryHint: 'اللون الأحمر دافئ وحيوي مثل الفراولة والقلب.',
-    funFact: 'التفاحة فاكهة لذيذة ومقرمشة ومفيدة لصحتنا.',
+    sensoryHint: 'اللون الأحمر دافي وحيوي زي الفراولة.',
+    funFact: 'فاكهة لذيذة وبتقوّي جسمنا.',
   },
   sandwich: {
     hasObject: true,
     className: 'cheese_sandwich',
-    objectName: 'شطيرة جبن',
+    objectName: 'سندوتش جبنة',
     category: 'food',
     colorKey: 'yellow',
     colorName: 'أصفر',
     colorHex: '#EAB308',
     isDanger: false,
-    sentence: 'هذه شطيرة جبن، ولونها أصفر.',
-    repeatTarget: 'شطيرة جبن',
+    sentence: 'ده سندوتش جبنة ولونه أصفر منوّر.',
+    repeatTarget: 'سندوتش جبنة',
     objectAliases: ['شطيرة', 'شطيرة جبن', 'سندوتش', 'ساندوتش', 'سندويتش', 'جبن', 'جبنة', 'عيش'],
     colorAliases: ['أصفر', 'صفراء', ...COLOR_SPOKEN_VARIANTS.yellow],
-    sensoryHint: 'اللون الأصفر دافئ ومشرق مثل ضوء الشمس.',
-    funFact: 'شطيرة الجبن وجبة شهية تمنحك الطاقة والنشاط.',
+    sensoryHint: 'اللون الأصفر دافي زي نور الشمس.',
+    funFact: 'بيدّيك طاقة ونشاط طول اليوم.',
   },
   scissors: {
     hasObject: true,
     className: 'scissors',
-    objectName: 'مِقَصّ',
+    objectName: 'مقص',
     category: 'danger',
     colorKey: 'silver',
     colorName: 'فضي',
     colorHex: '#C4CCD4',
     isDanger: true,
-    sentence: 'انتبه يا بطل! هذا مِقَصّ حادّ، ضعه بهدوء على الطاولة ونادِ ماما أو بابا لمساعدتك.',
+    sentence: 'خلي بالك يا بطل! ده مقص حاد، حطه بهدوء على الترابيزة ونادي ماما أو بابا.',
     repeatTarget: '',
     objectAliases: ['مقص'],
     colorAliases: ['فضي'],
@@ -243,9 +243,9 @@ export class VisionEngine {
     const sy = Math.round((vh - sh) / 2);
 
     const effectiveType = navigator?.connection?.effectiveType || '4g';
-    const isSlowNet = ['slow-2g', '2g', '3g'].includes(effectiveType);
-    const maxDim = isSlowNet ? 384 : 540;
-    const jpegQuality = isSlowNet ? 0.68 : 0.8;
+    const isSlowNet = ['slow-2g', '2g'].includes(effectiveType);
+    const maxDim = isSlowNet ? 512 : 768;
+    const jpegQuality = isSlowNet ? 0.66 : 0.72;
 
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     const dw = Math.max(160, Math.round(sw * scale));
@@ -260,7 +260,8 @@ export class VisionEngine {
     return dataUrl.split(',')[1] || null;
   }
 
-  async _identifyViaProxy(imageBase64) {
+  async _identifyViaProxy(imageBase64, includeAudio = true) {
+    const t0 = performance.now();
     const res = await fetchWithTimeout(
       getIdentifyEndpoint(),
       {
@@ -269,17 +270,18 @@ export class VisionEngine {
           'Content-Type': 'application/json',
           'X-Device-Id': this.deviceId,
         },
-        body: JSON.stringify({ imageBase64, mimeType: 'image/jpeg' }),
+        body: JSON.stringify({ imageBase64, mimeType: 'image/jpeg', includeAudio }),
       },
-      15000
+      14000
     );
 
     const ct = res.headers.get('content-type') || '';
     const data = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+    const clientRoundTripMs = Math.round(performance.now() - t0);
 
     if (res.status === 429) {
       const err = new Error(
-        data.error || 'استخدمت لمسة نور كثيراً الآن يا بطل. استرح دقيقة ثم جرّب مرة أخرى.'
+        data.error || 'استخدمت لمسة نور كتير دلوقتي يا بطل. استريح دقيقة وجرّب تاني.'
       );
       err.code = 'RATE_LIMITED';
       throw err;
@@ -291,7 +293,17 @@ export class VisionEngine {
       throw err;
     }
 
-    return enrichResult(data.result);
+    const enriched = enrichResult(data.result);
+    enriched.inlineAudio = data.audio || null;
+    enriched.timings = {
+      ...(data.timings || {}),
+      clientRoundTripMs,
+      uploadBytes: imageBase64.length,
+    };
+    if (typeof console !== 'undefined' && console.info) {
+      console.info('[لمسة نور timings]', enriched.timings);
+    }
+    return enriched;
   }
 
   async identifyFrame(videoEl) {

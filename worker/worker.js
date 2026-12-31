@@ -1,11 +1,13 @@
 /**
- * لمسة نور — Secure Cloudflare Worker Proxy (/api/identify & /api/tts)
- * - Vision: GEMINI_API_KEY stored as secret_text on Cloudflare only (Modern Standard Arabic / الفصحى).
- * - TTS (100% Free 3-Tier Architecture):
- *   1. Primary: Gemini 2.5 Flash TTS (Aoede) — warm, studio-grade Arabic Fusha WAV (cached 7 days on Edge).
- *   2. Automatic Unlimited Fallback: Edge Neural TTS (ar-SA-ZariyahNeural, 96kbps MP3, natural speed).
- *   3. Client Offline Fallback: Browser SpeechSynthesis.
- * - Strict CORS restricted to https://lamsat-noor.web.app only + Per-IP/Device Rate Limiting.
+ * لمسة نور — Fast Secure Cloudflare Worker Proxy (/api/identify & /api/tts)
+ * - Fast Vision: gemini-3.1-flash-lite (thinkingLevel minimal, lean JSON, maxOutputTokens 175)
+ *   with 12s timeout + 1 auto-retry after 400ms on 502/503 + fallback chain.
+ * - Combined single round-trip: /api/identify can return { result, audio, timings } together,
+ *   always returning text even if audio fails or times out.
+ * - Voice (100% free, NO SalmaNeural):
+ *   1. Primary: Gemini 2.5 Flash TTS (Aoede, warm calm pace, 2.5s cap)
+ *   2. Fast Cloud Fallback: ar-SA-ZariyahNeural (-9%, 96kbps) -> ar-EG-ShakirNeural (-9%, 96kbps)
+ * - Security: GEMINI_API_KEY secret_text only, strict CORS (https://lamsat-noor.web.app), Rate Limit.
  */
 
 const ALLOWED_ORIGIN = 'https://lamsat-noor.web.app';
@@ -17,61 +19,51 @@ const DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const VISION_LIMITS = { perMin: 15, perDay: 120 };
 const TTS_LIMITS = { perMin: 35, perDay: 350 };
 
+// Verified live working models only (no retired 2.5-flash / no 400 thinkingBudget)
 const MODEL_CHAIN = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-flash-latest',
+  { name: 'gemini-3.1-flash-lite', thinkingConfig: { thinkingLevel: 'minimal' } },
+  { name: 'gemini-3-flash-preview', thinkingConfig: { thinkingLevel: 'minimal' } },
+  { name: 'gemini-flash-lite-latest', thinkingConfig: null },
 ];
 
-const KIDS_SYSTEM_PROMPT = `أنت عين وصوت تطبيق "لمسة نور"، تطبيق موبايل ذكي بالليزر الناطق للأطفال المكفوفين وضعاف البصر لاكتشاف الطعام والأشياء وألوانها بالصوت.
-
-قواعد مهمة جداً:
-1. تعرّف دائماً على أبرز شيء أو طعام ظاهر أمام الكاميرا (في يد الطفل أو على الطاولة أو المكتب).
-2. اجعل hasObject = true دائماً طالما يظهر أي طعام أو مشروب أو فاكهة أو خضار أو أداة منزلية أو مكتبية أو جهاز أو لعبة أو ملابس. لا تجعل hasObject = false إلا إذا كانت الكاميرا مغطاة تماماً (صورة سوداء) أو موجهة إلى حائط فارغ تماماً.
-3. حدد اللون الحقيقي للشيء نفسه بدقة (وإذا كان معدنياً كالملعقة أو الشوكة الاستيل فاذكر لونه "فضي").
-4. درع الأمان: إذا كان الشيء حاداً أو خطراً على الطفل (سكين، مقص، شفرة، إبرة، ولاعة، دواء/أقراص)، اجعل isDanger = true واكتب تحذيراً هادئاً في sentence: "انتبه يا بطل! هذا شيء حاد، ضعه بهدوء على الطاولة ونادِ ماما أو بابا لمساعدتك."
-5. أسلوب الكلام في sentence و sensoryHint و funFact و guidance:
-   - استخدم اللغة العربية الفصحى السهلة الدافئة والحنونة التي يفهمها طفل صغير بسهولة، بجُمل قصيرة ومريحة.
-   - راعِ التذكير والتأنيث بدقة: للمؤنث "هذه ملعقة، ولونها فضي." وللمذكر "هذا كوب، ولونه أزرق."
-   - تجنّب التشكيل الكثيف؛ ضع حركة خفيفة فقط عند الكلمات التي قد تلتبس في النطق (مثل: مِقَصّ حادّ).
-6. repeatTarget: كلمتان سهلتان للطفل يكررهما بصوت عالٍ (مثل: "ملعقة فضية"، "كوب أزرق"، "تفاحة حمراء").
-7. objectAliases و colorAliases: أضف الكلمات الفصحى والمصرية اليومية بدون تشكيل حتى يفهم التطبيق نطق الطفل بأي لهجة.`;
+const KIDS_SYSTEM_PROMPT = `أنت عين تطبيق "لمسة نور" للأطفال المكفوفين في مصر.
+عرّف أبرز شيء أو طعام في الصورة ولونه الحقيقي بجملتين دافئتين بالعامية المصرية البسيطة للطفل (بدون تشكيل تقيل).
+لو أداة حادة أو خطرة (سكين، مقص، موس، إبرة، ولاعة، دواء) اجعل isDanger=true واكتب في sentence: "خلي بالك يا بطل! ده شيء حاد، حطه بهدوء على الترابيزة ونادي ماما أو بابا."
+لو الصورة سودة تماماً أو حيطة فاضية اجعل hasObject=false.
+أعد JSON فقط بهذه الحقول بدقة وباختصار.`;
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
     hasObject: { type: 'BOOLEAN' },
-    guidance: { type: 'STRING' },
-    objectKey: { type: 'STRING' },
     objectName: { type: 'STRING' },
-    category: { type: 'STRING' },
     colorKey: { type: 'STRING' },
     colorName: { type: 'STRING' },
     colorHex: { type: 'STRING' },
     isDanger: { type: 'BOOLEAN' },
     sentence: { type: 'STRING' },
+    sensoryHint: { type: 'STRING' },
     repeatTarget: { type: 'STRING' },
     objectAliases: { type: 'ARRAY', items: { type: 'STRING' } },
-    colorAliases: { type: 'ARRAY', items: { type: 'STRING' } },
-    sensoryHint: { type: 'STRING' },
-    funFact: { type: 'STRING' },
   },
   required: [
-    'hasObject', 'guidance', 'objectKey', 'objectName', 'category', 'colorKey', 'colorName',
-    'colorHex', 'isDanger', 'sentence', 'repeatTarget', 'objectAliases', 'colorAliases', 'sensoryHint', 'funFact',
+    'hasObject', 'objectName', 'colorKey', 'colorName', 'colorHex',
+    'isDanger', 'sentence', 'sensoryHint', 'repeatTarget', 'objectAliases',
   ],
 };
 
-// Tier 1: Gemini 2.5 Flash Studio TTS (100% free via existing GEMINI_API_KEY)
+// Tier 1: Gemini TTS (Aoede, strict 2.5s budget)
 const GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 const GEMINI_TTS_VOICE = 'Aoede';
+const GEMINI_TTS_TIMEOUT_MS = 2500;
 
-// Tier 2: Crisp Modern Standard Arabic Edge Neural Fallback (100% free, unlimited)
+// Tier 2: Clean fast Edge Neural voices (NO SalmaNeural!)
 const EDGE_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const EDGE_GEC_VERSION = '2-143.0.3650.96';
-const EDGE_VOICE = 'ar-SA-ZariyahNeural';
-const EDGE_RATE = '-4%';
+const EDGE_FALLBACK_VOICES = [
+  { voice: 'ar-SA-ZariyahNeural', lang: 'ar-SA', rate: '-9%' },
+  { voice: 'ar-EG-ShakirNeural', lang: 'ar-EG', rate: '-9%' },
+];
 const EDGE_OUTPUT_FORMAT = 'audio-24khz-96kbitrate-mono-mp3';
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
 const SWAP_FIRST_WORD = { swappedWord: 0xEF0569FB, swappedSum: 0x76F50F34, swappedProduct: 0xC3EFEA97 };
@@ -80,9 +72,11 @@ const MIX_FIRST_WORD = [0xCF98B111, 0x87085B9F, 0x12CEB96D, 0x257E1D83];
 const MIX_SECOND_WORD = [0xA27416F5, 0xD38396FF, 0x7C932B89, 0xBFA49F69];
 
 let edgeClockOffsetMs = 0;
-let geminiTtsCooldownUntil = 0; // If Gemini TTS hits 429, route straight to Zariyah for 60s
+let geminiTtsCooldownUntil = 0; // Set on 429 or >2.5s timeout so subsequent scans stay fast!
 const rateBuckets = new Map();
 const warmTtsCache = new Map(); // hash -> { bytes, contentType, engine, voice }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function checkRateLimit(key, limits) {
   const now = Date.now();
@@ -99,14 +93,14 @@ function checkRateLimit(key, limits) {
     return {
       allowed: false,
       retryAfterSec,
-      message: 'استخدمت لمسة نور كثيراً خلال الدقيقة الأخيرة يا بطل. استرح قليلاً ثم حاول بعد دقيقة.',
+      message: 'استخدمت لمسة نور كتير في الدقيقة اللي فاتت يا بطل. استريح شوية وجرّب بعد دقيقة.',
     };
   }
   if (entry.dayHits.length >= limits.perDay) {
     return {
       allowed: false,
       retryAfterSec: 3600,
-      message: 'وصل هذا الجهاز للحد اليومي المجاني في لمسة نور. نلتقي غداً لمغامرة جديدة يا بطل!',
+      message: 'الجهاز ده وصل للحد اليومي المجاني في لمسة نور. نتقابل بكرة يا بطل!',
     };
   }
   entry.minuteHits.push(now);
@@ -130,7 +124,7 @@ function makeHeaders(originAllowed, extra = {}) {
     h['Access-Control-Allow-Origin'] = ALLOWED_ORIGIN;
     h['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
     h['Access-Control-Allow-Headers'] = 'Content-Type, X-Device-Id';
-    h['Access-Control-Expose-Headers'] = 'X-TTS-Engine, X-TTS-Voice, X-TTS-Cache';
+    h['Access-Control-Expose-Headers'] = 'X-TTS-Engine, X-TTS-Voice, X-TTS-Cache, Server-Timing';
     h['Access-Control-Max-Age'] = '600';
   }
   return h;
@@ -147,7 +141,6 @@ function jsonResp(status, payload, originAllowed, extra = {}) {
   });
 }
 
-// ---------- PCM 24kHz 16-bit mono -> Standard WAV (44-byte RIFF header) ----------
 function base64ToUint8(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -155,91 +148,86 @@ function base64ToUint8(b64) {
   return bytes;
 }
 
+function uint8ToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
 function pcm16ToWav(pcmBytes, sampleRate = 24000, channels = 1) {
   const header = new ArrayBuffer(44);
   const v = new DataView(header);
-  const writeStr = (off, s) => {
-    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
-  };
-  const byteRate = sampleRate * channels * 2;
-  const blockAlign = channels * 2;
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
   writeStr(0, 'RIFF');
   v.setUint32(4, 36 + pcmBytes.byteLength, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true); // PCM
+  v.setUint16(20, 1, true);
   v.setUint16(22, channels, true);
   v.setUint32(24, sampleRate, true);
-  v.setUint32(28, byteRate, true);
-  v.setUint16(32, blockAlign, true);
+  v.setUint32(28, sampleRate * channels * 2, true);
+  v.setUint16(32, channels * 2, true);
   v.setUint16(34, 16, true);
   writeStr(36, 'data');
   v.setUint32(40, pcmBytes.byteLength, true);
-
   const out = new Uint8Array(44 + pcmBytes.byteLength);
   out.set(new Uint8Array(header), 0);
   out.set(pcmBytes, 44);
   return out;
 }
 
-async function synthesizeGeminiTts(apiKey, text) {
+async function synthesizeGeminiTts(apiKey, text, timeoutMs = GEMINI_TTS_TIMEOUT_MS) {
   if (!apiKey || Date.now() < geminiTtsCooldownUntil) return null;
-
-  const endpoint =
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const stylePrompt =
-    `اقرئي النص العربي التالي فقط كما هو، بصوت أنثوي دافئ وحنون وهادئ وواضح جداً باللغة العربية الفصحى السهلة لطفل صغير:\n\n${text}`;
-
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TTS_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const prompt = `اقرئي الجملة التالية بصوت دافئ وحنون وبسرعة هادية وواضحة لطفل صغير:\n\n${text}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9500);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        contents: [{ parts: [{ text: stylePrompt }] }],
+        contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
           responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: GEMINI_TTS_VOICE },
-            },
-          },
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: GEMINI_TTS_VOICE } } },
         },
       }),
     });
-
     if (res.status === 429) {
-      geminiTtsCooldownUntil = Date.now() + 60 * 1000;
+      geminiTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
       return null;
     }
     if (!res.ok) return null;
-
     const json = await res.json();
     const inline = json?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
     if (!inline?.data) return null;
-
     const mime = String(inline.mimeType || '').toLowerCase();
     const rawBytes = base64ToUint8(inline.data);
     if (rawBytes.byteLength < 400) return null;
-
     if (mime.includes('audio/wav') || mime.includes('audio/mpeg')) {
       return { bytes: rawBytes, contentType: mime.split(';')[0], engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
     }
     const rateMatch = /rate=(\d+)/.exec(mime);
     const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-    const wavBytes = pcm16ToWav(rawBytes, sampleRate, 1);
-    return { bytes: wavBytes, contentType: 'audio/wav', engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
-  } catch {
+    return { bytes: pcm16ToWav(rawBytes, sampleRate, 1), contentType: 'audio/wav', engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      // Gemini TTS exceeded 2.5s budget -> route straight to fast Edge fallback for 5 min
+      geminiTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
+    }
     return null;
   } finally {
     clearTimeout(timer);
   }
 }
 
-// ---------- Tier 2: Crisp Arabic Fusha Edge Neural Fallback (ar-SA-ZariyahNeural) ----------
+// ---------- Edge Neural TTS Fallback (ZariyahNeural -> ShakirNeural, -9%, 96kbps) ----------
 function swapHalves(v) { return ((v << 16) | (v >>> 16)) >>> 0; }
 function swapTerm(word, key, m) {
   const sum = Math.imul(word, key) + Math.imul(swapHalves(word), m.swappedWord);
@@ -311,7 +299,7 @@ function findSequence(haystack, needle) {
 
 const AUDIO_MARKER = new TextEncoder().encode('Path:audio\r\n');
 
-async function synthesizeEdgeTts(text, retryClock = true) {
+async function synthesizeEdgeVoice(text, cfg, timeoutMs = 3200, retryClock = true) {
   const connId = randomHex(16);
   const requestId = randomHex(16);
   const gec = await generateSecMsGec();
@@ -331,18 +319,18 @@ async function synthesizeEdgeTts(text, retryClock = true) {
     const serverDate = Date.parse(resp.headers.get('Date') || '');
     if (Number.isFinite(serverDate)) {
       edgeClockOffsetMs = serverDate - Date.now();
-      return synthesizeEdgeTts(text, false);
+      return synthesizeEdgeVoice(text, cfg, timeoutMs, false);
     }
   }
 
   const ws = resp.webSocket;
-  if (!ws) throw new Error(`Edge TTS handshake failed (${resp.status})`);
+  if (!ws) throw new Error(`Edge handshake failed (${resp.status})`);
   ws.accept();
 
   const ssml =
-    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ar-SA">` +
-    `<voice name="${EDGE_VOICE}">` +
-    `<prosody rate="${EDGE_RATE}" pitch="+0Hz" volume="+0%">${escapeXml(text)}</prosody>` +
+    `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${cfg.lang}">` +
+    `<voice name="${cfg.voice}">` +
+    `<prosody rate="${cfg.rate}" pitch="+0Hz" volume="+0%">${escapeXml(text)}</prosody>` +
     `</voice></speak>`;
 
   const mp3 = await new Promise((resolve, reject) => {
@@ -356,7 +344,7 @@ async function synthesizeEdgeTts(text, retryClock = true) {
       if (err) reject(err);
       else resolve(data);
     };
-    const timer = setTimeout(() => finish(new Error('Edge TTS timeout')), 10000);
+    const timer = setTimeout(() => finish(new Error('Edge TTS timeout')), timeoutMs);
     ws.addEventListener('message', (event) => {
       if (typeof event.data === 'string') {
         if (event.data.includes('Path:turn.end')) {
@@ -375,12 +363,12 @@ async function synthesizeEdgeTts(text, retryClock = true) {
         }
       }
     });
-    ws.addEventListener('error', () => finish(new Error('Edge TTS socket error')));
+    ws.addEventListener('error', () => finish(new Error('Edge socket error')));
     ws.addEventListener('close', () => {
       if (!settled) {
         const merged = concatUint8(audioChunks);
         if (merged.byteLength >= 256) finish(null, merged);
-        else finish(new Error('Edge TTS closed early'));
+        else finish(new Error('Edge closed early'));
       }
     });
 
@@ -400,7 +388,7 @@ async function synthesizeEdgeTts(text, retryClock = true) {
     ws.send(`X-RequestId:${requestId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n${ssml}`);
   });
 
-  return { bytes: mp3, contentType: 'audio/mpeg', engine: 'edge-tts-fusha', voice: EDGE_VOICE };
+  return { bytes: mp3, contentType: 'audio/mpeg', engine: 'edge-tts', voice: cfg.voice };
 }
 
 async function sha256Hex(str) {
@@ -408,89 +396,60 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function handleTts(request, env, ctx, ip, deviceId) {
-  const ipLimit = checkRateLimit(`tts:ip:${ip}`, TTS_LIMITS);
-  if (!ipLimit.allowed) {
-    return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, true, {
-      'Retry-After': String(ipLimit.retryAfterSec),
-    });
-  }
-  if (deviceId) {
-    const devLimit = checkRateLimit(`tts:dev:${deviceId}`, TTS_LIMITS);
-    if (!devLimit.allowed) {
-      return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: devLimit.message }, true, {
-        'Retry-After': String(devLimit.retryAfterSec),
-      });
-    }
-  }
+async function synthesizeWithCache(text, apiKey, ctx, totalBudgetMs = 3500) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > MAX_TTS_TEXT_CHARS) return null;
 
-  let body;
-  try { body = await request.json(); } catch {
-    return jsonResp(400, { ok: false, code: 'INVALID_JSON', error: 'صيغة الطلب غير صالحة.' }, true);
-  }
-
-  const text = String(body?.text || '').replace(/\s+/g, ' ').trim();
-  if (!text || text.length > MAX_TTS_TEXT_CHARS) {
-    return jsonResp(400, { ok: false, code: 'INVALID_TEXT', error: 'النص فارغ أو طويل جداً.' }, true);
-  }
-
-  const hash = await sha256Hex(`fusha-v2|${GEMINI_TTS_VOICE}|${text}`);
+  const hash = await sha256Hex(`v14-voice|${clean}`);
   const cacheReq = new Request(`https://lamsat-noor-tts-cache.internal/${hash}`, { method: 'GET' });
 
-  // 1. Check warm RAM cache
+  // 1. RAM cache (< 1ms)
   const memHit = warmTtsCache.get(hash);
-  if (memHit) {
-    return new Response(memHit.bytes, {
-      status: 200,
-      headers: makeHeaders(true, {
-        'Content-Type': memHit.contentType,
-        'Cache-Control': 'public, max-age=86400',
-        'X-TTS-Cache': 'HIT-MEM',
-        'X-TTS-Engine': memHit.engine,
-        'X-TTS-Voice': memHit.voice,
-      }),
-    });
-  }
+  if (memHit) return { ...memHit, cache: 'HIT-MEM' };
 
-  // 2. Check Cloudflare Edge Cache (7-day persistent edge cache)
+  // 2. Cloudflare Edge cache (< 15ms)
   const edgeCache = caches.default;
   const edgeHit = await edgeCache.match(cacheReq);
   if (edgeHit) {
-    const buf = new Uint8Array(await edgeHit.arrayBuffer());
-    const ct = edgeHit.headers.get('Content-Type') || 'audio/wav';
-    const eng = edgeHit.headers.get('X-TTS-Engine') || 'gemini-tts';
-    const vc = edgeHit.headers.get('X-TTS-Voice') || GEMINI_TTS_VOICE;
-    return new Response(buf, {
-      status: 200,
-      headers: makeHeaders(true, {
-        'Content-Type': ct,
-        'Cache-Control': 'public, max-age=86400',
-        'X-TTS-Cache': 'HIT-EDGE',
-        'X-TTS-Engine': eng,
-        'X-TTS-Voice': vc,
-      }),
-    });
+    const bytes = new Uint8Array(await edgeHit.arrayBuffer());
+    const item = {
+      bytes,
+      contentType: edgeHit.headers.get('Content-Type') || 'audio/mpeg',
+      engine: edgeHit.headers.get('X-TTS-Engine') || 'edge-tts',
+      voice: edgeHit.headers.get('X-TTS-Voice') || EDGE_FALLBACK_VOICES[0].voice,
+      cache: 'HIT-EDGE',
+    };
+    warmTtsCache.set(hash, item);
+    return item;
   }
 
-  // 3. Tier 1: Gemini 2.5 Flash Studio TTS (Aoede) -> Tier 2: Edge Fusha (ar-SA-ZariyahNeural)
-  const apiKey = (env.GEMINI_API_KEY || '').trim();
-  let synth = await synthesizeGeminiTts(apiKey, text);
+  // 3. Tier 1: Gemini TTS (Aoede) strictly capped at 2.5s
+  const start = Date.now();
+  let synth = await synthesizeGeminiTts(apiKey, clean, Math.min(GEMINI_TTS_TIMEOUT_MS, totalBudgetMs));
+
+  // 4. Tier 2: Fast clean Edge Neural voices (Zariyah -> Shakir, -9%, 96kbps, NEVER Salma!)
   if (!synth) {
-    try {
-      synth = await synthesizeEdgeTts(text);
-    } catch (err) {
-      return jsonResp(502, { ok: false, code: 'TTS_UNAVAILABLE', error: err?.message || 'تعذر توليد الصوت حالياً.' }, true);
+    for (const cfg of EDGE_FALLBACK_VOICES) {
+      const remaining = totalBudgetMs - (Date.now() - start);
+      if (remaining < 900) break;
+      try {
+        synth = await synthesizeEdgeVoice(clean, cfg, Math.min(3000, remaining));
+        if (synth) break;
+      } catch {
+        // try next voice
+      }
     }
   }
 
-  // Only persist studio Gemini TTS long-term in Edge Cache (and cache fallback shorter so Aoede takes over once quota resets)
-  const edgeMaxAge = synth.engine === 'gemini-tts' ? 604800 : 1800;
+  if (!synth) return null;
+
   warmTtsCache.set(hash, synth);
-  if (warmTtsCache.size > 100) {
+  if (warmTtsCache.size > 120) {
     const oldest = warmTtsCache.keys().next().value;
     if (oldest) warmTtsCache.delete(oldest);
   }
 
+  const edgeMaxAge = synth.engine === 'gemini-tts' ? 604800 : 86400;
   const toStore = new Response(synth.bytes, {
     status: 200,
     headers: {
@@ -504,82 +463,155 @@ async function handleTts(request, env, ctx, ip, deviceId) {
     ctx.waitUntil(edgeCache.put(cacheReq, toStore));
   }
 
+  return { ...synth, cache: 'MISS' };
+}
+
+async function handleTts(request, env, ctx, ip, deviceId) {
+  const t0 = Date.now();
+  const ipLimit = checkRateLimit(`tts:ip:${ip}`, TTS_LIMITS);
+  if (!ipLimit.allowed) {
+    return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, true, { 'Retry-After': String(ipLimit.retryAfterSec) });
+  }
+  if (deviceId) {
+    const devLimit = checkRateLimit(`tts:dev:${deviceId}`, TTS_LIMITS);
+    if (!devLimit.allowed) {
+      return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: devLimit.message }, true, { 'Retry-After': String(devLimit.retryAfterSec) });
+    }
+  }
+
+  let body;
+  try { body = await request.json(); } catch {
+    return jsonResp(400, { ok: false, code: 'INVALID_JSON', error: 'صيغة الطلب غير صالحة.' }, true);
+  }
+
+  const text = String(body?.text || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > MAX_TTS_TEXT_CHARS) {
+    return jsonResp(400, { ok: false, code: 'INVALID_TEXT', error: 'النص فارغ أو طويل جداً.' }, true);
+  }
+
+  const apiKey = (env.GEMINI_API_KEY || '').trim();
+  const synth = await synthesizeWithCache(text, apiKey, ctx, 3800);
+  const ttsMs = Date.now() - t0;
+
+  if (!synth) {
+    console.log(JSON.stringify({ route: '/api/tts', ok: false, ttsMs }));
+    return jsonResp(502, { ok: false, code: 'TTS_UNAVAILABLE', error: 'تعذر توليد الصوت حالياً.' }, true);
+  }
+
+  console.log(JSON.stringify({ route: '/api/tts', ok: true, ttsMs, engine: synth.engine, voice: synth.voice, cache: synth.cache, bytes: synth.bytes.byteLength }));
   return new Response(synth.bytes, {
     status: 200,
     headers: makeHeaders(true, {
       'Content-Type': synth.contentType,
-      'Cache-Control': `public, max-age=${synth.engine === 'gemini-tts' ? 86400 : 600}`,
-      'X-TTS-Cache': 'MISS',
+      'Cache-Control': 'public, max-age=86400',
+      'X-TTS-Cache': synth.cache,
       'X-TTS-Engine': synth.engine,
       'X-TTS-Voice': synth.voice,
+      'Server-Timing': `tts;dur=${ttsMs}`,
     }),
   });
 }
 
-async function callVisionUpstream(apiKey, imageBase64, mimeType) {
-  const promptText =
-    'تعرّف على أبرز شيء أو طعام ظاهر أمام الكاميرا ولونه الحقيقي، واكتب الوصف باللغة العربية الفصحى السهلة الدافئة للطفل، وأعد JSON فقط.';
+async function callSingleVisionModel(apiKey, modelSpec, imageBase64, mimeType, timeoutMs) {
+  const endpoint =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelSpec.name)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: RESPONSE_SCHEMA,
+    temperature: 0.15,
+    maxOutputTokens: 175,
+  };
+  if (modelSpec.thinkingConfig) {
+    generationConfig.thinkingConfig = modelSpec.thinkingConfig;
+  }
 
-  for (const modelName of MODEL_CHAIN) {
-    const endpoint =
-      'https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(modelName) +
-      ':generateContent?key=' +
-      encodeURIComponent(apiKey);
-    const generationConfig = {
-      responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
-      temperature: 0.15,
-    };
-    if (modelName.startsWith('gemini-3')) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
-    try {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: KIDS_SYSTEM_PROMPT }] },
-          contents: [
-            {
-              role: 'user',
-              parts: [{ inlineData: { mimeType, data: imageBase64 } }, { text: promptText }],
-            },
-          ],
-          generationConfig,
-        }),
-      });
-      if (upstream.ok) {
-        const json = await upstream.json();
-        const parts = json?.candidates?.[0]?.content?.parts || [];
-        const rawText = parts
-          .filter((p) => !p.thought && typeof p.text === 'string')
-          .map((p) => p.text)
-          .join('')
-          .trim();
-        if (!rawText) continue;
-        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: KIDS_SYSTEM_PROMPT }] },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType, data: imageBase64 } },
+              { text: 'عرّف الشيء ولونه بجملتين مصري دافئتين للطفل.' },
+            ],
+          },
+        ],
+        generationConfig,
+      }),
+    });
+
+    if (upstream.ok) {
+      const json = await upstream.json();
+      const parts = json?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+        .trim();
+      if (!rawText) return { ok: false, status: 502, retryable: true };
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+      try {
         const parsed = JSON.parse(cleaned);
-        if (parsed && typeof parsed === 'object') return parsed;
-        continue;
+        if (parsed && typeof parsed === 'object') {
+          return { ok: true, result: parsed, model: modelSpec.name };
+        }
+      } catch {
+        return { ok: false, status: 502, retryable: false };
       }
-      if (upstream.status === 401 || upstream.status === 403) {
-        const err = new Error('إعدادات الخادم تحتاج تحديث المفتاح.');
-        err.code = 'SERVER_AUTH_ERROR';
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
+    }
+
+    if (upstream.status === 401 || upstream.status === 403) {
+      const err = new Error('إعدادات الخادم تحتاج تحديث المفتاح.');
+      err.code = 'SERVER_AUTH_ERROR';
+      throw err;
+    }
+
+    return {
+      ok: false,
+      status: upstream.status,
+      retryable: upstream.status === 502 || upstream.status === 503,
+    };
+  } catch (err) {
+    if (err?.code === 'SERVER_AUTH_ERROR') throw err;
+    return { ok: false, status: 504, retryable: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callVisionUpstream(apiKey, imageBase64, mimeType) {
+  const deadline = Date.now() + 12000; // Strict 12s overall Vision budget
+
+  for (const modelSpec of MODEL_CHAIN) {
+    const remaining = deadline - Date.now();
+    if (remaining < 1800) break;
+
+    let attemptRes = await callSingleVisionModel(apiKey, modelSpec, imageBase64, mimeType, Math.min(8000, remaining));
+    if (attemptRes.ok) return attemptRes;
+
+    // 1 automatic retry after 400ms on 502/503
+    if (attemptRes.retryable && deadline - Date.now() > 2400) {
+      await sleep(400);
+      attemptRes = await callSingleVisionModel(apiKey, modelSpec, imageBase64, mimeType, Math.min(7000, deadline - Date.now()));
+      if (attemptRes.ok) return attemptRes;
     }
   }
-  const err = new Error('تعذر التعرف على الصورة حالياً، جرّب مرة أخرى.');
+
+  const err = new Error('تعذر التعرف على الصورة حالياً، جرّب تاني يا بطل.');
   err.code = 'UPSTREAM_UNAVAILABLE';
   throw err;
 }
 
 export default {
   async fetch(request, env, ctx) {
+    const reqStart = Date.now();
     const url = new URL(request.url);
     const origin = (request.headers.get('Origin') || '').trim();
     const originAllowed = origin === ALLOWED_ORIGIN;
@@ -589,9 +621,11 @@ export default {
         200,
         {
           ok: true,
+          version: 'v14',
           configured: Boolean((env.GEMINI_API_KEY || '').trim()),
+          visionPrimary: MODEL_CHAIN[0].name,
           ttsPrimary: `${GEMINI_TTS_MODEL}:${GEMINI_TTS_VOICE}`,
-          ttsFallback: EDGE_VOICE,
+          ttsFallbacks: EDGE_FALLBACK_VOICES.map((v) => v.voice),
         },
         originAllowed
       );
@@ -625,32 +659,25 @@ export default {
     // /api/identify
     const ipLimit = checkRateLimit(`vis:ip:${ip}`, VISION_LIMITS);
     if (!ipLimit.allowed) {
-      return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, true, {
-        'Retry-After': String(ipLimit.retryAfterSec),
-      });
+      return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: ipLimit.message }, true, { 'Retry-After': String(ipLimit.retryAfterSec) });
     }
     if (deviceId) {
       const devLimit = checkRateLimit(`vis:dev:${deviceId}`, VISION_LIMITS);
       if (!devLimit.allowed) {
-        return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: devLimit.message }, true, {
-          'Retry-After': String(devLimit.retryAfterSec),
-        });
+        return jsonResp(429, { ok: false, code: 'RATE_LIMITED', error: devLimit.message }, true, { 'Retry-After': String(devLimit.retryAfterSec) });
       }
     }
 
     const apiKey = (env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
-      return jsonResp(
-        503,
-        { ok: false, code: 'SERVER_NOT_CONFIGURED', error: 'الخدمة قيد التجهيز حالياً. حاول مرة أخرى بعد قليل.' },
-        true
-      );
+      return jsonResp(503, { ok: false, code: 'SERVER_NOT_CONFIGURED', error: 'الخدمة قيد التجهيز حالياً.' }, true);
     }
 
     let body;
     try { body = await request.json(); } catch {
       return jsonResp(400, { ok: false, code: 'INVALID_JSON', error: 'صيغة البيانات المرسلة غير صالحة.' }, true);
     }
+    const uploadParseMs = Date.now() - reqStart;
 
     const mimeType = body?.mimeType === 'image/png' || body?.mimeType === 'image/webp' ? body.mimeType : 'image/jpeg';
     const imageBase64 = String(body?.imageBase64 || '')
@@ -660,10 +687,52 @@ export default {
       return jsonResp(400, { ok: false, code: 'INVALID_IMAGE', error: 'الصورة المرسلة غير صالحة أو كبيرة جداً.' }, true);
     }
 
+    const includeAudio = body?.includeAudio !== false;
+
     try {
-      const result = await callVisionUpstream(apiKey, imageBase64, mimeType);
-      return jsonResp(200, { ok: true, result }, true);
+      const gStart = Date.now();
+      const { result, model } = await callVisionUpstream(apiKey, imageBase64, mimeType);
+      const geminiMs = Date.now() - gStart;
+
+      // Single round-trip TTS: synthesize spoken reply inline, never failing text if TTS fails
+      let audio = null;
+      let ttsMs = 0;
+      const spokenText = result?.hasObject
+        ? (result.isDanger ? result.sentence : [result.sentence, result.sensoryHint].filter(Boolean).join(' '))
+        : '';
+
+      if (includeAudio && spokenText) {
+        const tStart = Date.now();
+        try {
+          const synth = await synthesizeWithCache(spokenText, apiKey, ctx, 3200);
+          if (synth) {
+            audio = {
+              base64: uint8ToBase64(synth.bytes),
+              mimeType: synth.contentType,
+              engine: synth.engine,
+              voice: synth.voice,
+              cache: synth.cache,
+            };
+          }
+        } catch {
+          audio = null; // Text ALWAYS succeeds even if audio fails
+        }
+        ttsMs = Date.now() - tStart;
+      }
+
+      const totalMs = Date.now() - reqStart;
+      const timings = { uploadParseMs, uploadBytes: imageBase64.length, geminiMs, ttsMs, totalMs, model };
+      console.log(JSON.stringify({ route: '/api/identify', ok: true, ...timings, audioEngine: audio?.engine || 'none', audioVoice: audio?.voice || 'none' }));
+
+      return jsonResp(
+        200,
+        { ok: true, result, audio, timings },
+        true,
+        { 'Server-Timing': `upload;dur=${uploadParseMs}, gemini;dur=${geminiMs}, tts;dur=${ttsMs}, total;dur=${totalMs}` }
+      );
     } catch (err) {
+      const totalMs = Date.now() - reqStart;
+      console.log(JSON.stringify({ route: '/api/identify', ok: false, totalMs, code: err?.code || 'VISION_ERROR' }));
       const status = err?.code === 'SERVER_AUTH_ERROR' ? 503 : 502;
       return jsonResp(
         status,

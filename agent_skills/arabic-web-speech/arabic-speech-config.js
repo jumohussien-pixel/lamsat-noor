@@ -9,8 +9,8 @@ export const ARABIC_SPEECH_CONFIG = {
   // Listening: Egyptian children speak with Egyptian pronunciation, so ar-EG understands them best
   recognitionLang: 'ar-EG',
   kidsVoice: {
-    rate: 0.85, // Slow and clear for children
-    pitch: 1.05,
+    rate: 0.9, // Clear calm speed for children (guaranteed fallback rate)
+    pitch: 1.02,
     volume: 1.0,
   },
   // Calm pause between spoken sentences

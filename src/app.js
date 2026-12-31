@@ -4,8 +4,8 @@
  */
 
 import { LaserScannerEngine } from './laser-scanner-engine.js';
-import { VisionEngine, createDemoDetection } from './vision-engine.js?v=13';
-import { ArabicVoiceCoach } from './arabic-voice-coach.js?v=13';
+import { VisionEngine, createDemoDetection } from './vision-engine.js?v=14';
+import { ArabicVoiceCoach } from './arabic-voice-coach.js?v=14';
 import { ARABIC_SPEECH_CONFIG } from '../agent_skills/arabic-web-speech/arabic-speech-config.js';
 import {
   loadSavedAppState,
@@ -67,6 +67,7 @@ const appState = {
   lastLowLightTime: 0,
   lastNetWarningTime: 0,
   lastTapTime: 0,
+  scanInFlight: false,
   stars: 0,
   history: [],
   rafId: null,
@@ -428,7 +429,7 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
   if (detection.isDanger) {
     setPhase('DANGER', 'تنبيه أمان فوري');
     laser.playSafetyAlertSound();
-    await voice.speak(detection.sentence, 'kids');
+    await voice.speakWithInlineAudio(detection.sentence, detection.inlineAudio);
     if (!isCurrent(myCycle)) return;
     appState.lastCompletedSignature = `${detection.className}_${detection.colorKey}`;
     appState.lastCompletedTime = Date.now();
@@ -439,16 +440,16 @@ async function handleDetectedObject(detection, options = { isDemo: false }) {
     return;
   }
 
-  // 2. Lock & announce
+  // 2. Lock & announce (single-trip inline audio when available -> instant!)
   setPhase('LOCKED', 'تم رصد الشيء');
   laser.playLockSound();
-  await delay(350);
+  await delay(180);
   if (!isCurrent(myCycle)) return;
 
   const intro = detection.sensoryHint
     ? `${detection.sentence} ${detection.sensoryHint}`
     : detection.sentence;
-  await voice.speak(intro, 'kids');
+  await voice.speakWithInlineAudio(intro, detection.inlineAudio);
   if (!isCurrent(myCycle)) return;
 
   // 3. Patient listening turn
@@ -513,12 +514,12 @@ async function triggerSmartScan(manual = false) {
     if (manual) {
       setPhase('IDLE', 'افتح الكاميرا من فضلك');
       DOM.spokenSentence.textContent = 'افتح الكاميرا من فضلك.';
-      voice.speak('افتح الكاميرا من فضلك.', 'kids');
+      voice.speak('افتح الكاميرا من فضلك.');
     }
     return;
   }
 
-  if (vision.isBusy) return;
+  if (vision.isBusy || appState.scanInFlight) return;
   if (!manual && appState.phase !== 'SCANNING') return;
 
   if (manual && appState.phase !== 'SCANNING') {
@@ -531,11 +532,19 @@ async function triggerSmartScan(manual = false) {
   const scanStillValid = () =>
     appState.cameraActive && scanCycle === appState.cycleId && appState.phase === 'SCANNING';
 
+  appState.scanInFlight = true;
+  DOM.btnScanNow.disabled = true;
+  DOM.btnScanNow.textContent = 'ثانية واحدة أشوفلك...';
   appState.lastScanTime = Date.now();
   appState.sawMotionRecently = false;
   appState.steadyTicks = 0;
   appState.currentProximity = 0.72;
-  DOM.statusText.textContent = 'جاري التعرف عبر لمسة نور...';
+  DOM.statusText.textContent = 'ثانية واحدة أشوفلك...';
+
+  // Instant zero-network local tap feedback (stops immediately when real reply arrives)
+  if (manual) {
+    voice.speakLocalInstant('ثانية واحدة أشوفلك');
+  }
 
   let announcedWeakNet = false;
 
@@ -546,8 +555,8 @@ async function triggerSmartScan(manual = false) {
         return vision.identifyFrame(DOM.videoFeed);
       },
       {
-        maxAttempts: 3,
-        baseDelayMs: 900,
+        maxAttempts: 2,
+        baseDelayMs: 400,
         shouldRetry: (err) => scanStillValid() && err?.code !== 'RATE_LIMITED',
         onRetry: async (err) => {
           if (!scanStillValid()) return;
@@ -557,7 +566,7 @@ async function triggerSmartScan(manual = false) {
             if (!announcedWeakNet && Date.now() - appState.lastNetWarningTime > 8000) {
               announcedWeakNet = true;
               appState.lastNetWarningTime = Date.now();
-              await voice.speak('النت ضعيف، حاول تاني.', 'kids');
+              await voice.speak('النت ضعيف، حاول تاني.');
             }
           } else {
             DOM.statusText.textContent = 'جاري التعرف...';
@@ -566,6 +575,7 @@ async function triggerSmartScan(manual = false) {
       }
     );
 
+    voice.stopLocalFiller();
     if (!result || !scanStillValid()) return;
 
     if (!result.hasObject) {
@@ -577,7 +587,7 @@ async function triggerSmartScan(manual = false) {
       DOM.statusText.textContent = guide;
       if (manual || Date.now() - appState.lastGuidanceTime > 12000) {
         appState.lastGuidanceTime = Date.now();
-        voice.speak(guide, 'kids');
+        voice.speak(guide);
       }
       return;
     }
@@ -589,29 +599,37 @@ async function triggerSmartScan(manual = false) {
       return;
     }
 
+    appState.scanInFlight = false;
+    DOM.btnScanNow.disabled = !appState.cameraActive;
+    DOM.btnScanNow.textContent = 'امسح الآن';
     await handleDetectedObject(result, { isDemo: false });
   } catch (err) {
+    voice.stopLocalFiller();
     if (!appState.cameraActive || scanCycle !== appState.cycleId) return;
     appState.currentProximity = 0.18;
     const isRateLimited = err?.code === 'RATE_LIMITED';
     const isNet = err?.code === 'NETWORK_ERROR' || navigator.onLine === false;
     if (isRateLimited) {
-      const msg = err.message || 'استخدمت لمسة نور كثيراً الآن يا بطل. استرح دقيقة ثم جرّب مرة أخرى.';
+      const msg = err.message || 'استخدمت لمسة نور كتير دلوقتي يا بطل. استريح دقيقة وجرّب تاني.';
       DOM.statusText.textContent = msg;
       DOM.spokenSentence.textContent = msg;
-      voice.speak(msg, 'kids');
+      voice.speak(msg);
     } else if (isNet) {
       DOM.statusText.textContent = 'النت ضعيف، حاول تاني';
       DOM.spokenSentence.textContent = 'النت ضعيف، حاول تاني.';
       if (!announcedWeakNet) {
-        voice.speak('النت ضعيف، حاول تاني.', 'kids');
+        voice.speak('النت ضعيف، حاول تاني.');
       }
     } else {
       DOM.statusText.textContent = 'لم يتم التعرف الآن، سيجرب تلقائياً من جديد';
       if (manual) {
-        voice.speak('لم أتمكن من القراءة الآن، سأحاول مرة أخرى.', 'kids');
+        voice.speak('مقدرتش أشوفها دلوقتي، جرّب تاني يا بطل.');
       }
     }
+  } finally {
+    appState.scanInFlight = false;
+    DOM.btnScanNow.textContent = 'امسح الآن';
+    DOM.btnScanNow.disabled = !appState.cameraActive;
   }
 }
 
@@ -707,7 +725,7 @@ async function startLaserExperience() {
 
 function isRapidDuplicateTap() {
   const now = Date.now();
-  if (now - appState.lastTapTime < 260) return true;
+  if (now - appState.lastTapTime < 450) return true;
   appState.lastTapTime = now;
   return false;
 }
@@ -716,19 +734,22 @@ function isRapidDuplicateTap() {
 DOM.btnWelcomeStart.addEventListener('click', () => {
   if (isRapidDuplicateTap()) return;
   laser.initAudio();
+  voice.unlockAudio();
   laser.playLockSound();
   showMainScreen();
-  voice.speak('أهلاً بك يا بطل في لمسة نور.');
+  voice.speak('أهلاً بيك يا بطل في لمسة نور.');
 });
 
 DOM.btnGoHome.addEventListener('click', () => {
   if (isRapidDuplicateTap()) return;
   laser.initAudio();
+  voice.unlockAudio();
   showWelcomeScreen(true, false);
 });
 
 DOM.btnStartLaser.addEventListener('click', () => {
   if (isRapidDuplicateTap()) return;
+  voice.unlockAudio();
   startLaserExperience();
 });
 
@@ -737,12 +758,14 @@ DOM.viewportFrame.addEventListener('click', (e) => {
   if (!appState.cameraActive) return;
   if (isRapidDuplicateTap()) return;
   laser.initAudio();
+  voice.unlockAudio();
   triggerSmartScan(true);
 });
 
 DOM.btnScanNow.addEventListener('click', () => {
   if (isRapidDuplicateTap()) return;
   laser.initAudio();
+  voice.unlockAudio();
   triggerSmartScan(true);
 });
 
@@ -786,6 +809,7 @@ DOM.demoButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     if (isRapidDuplicateTap()) return;
     laser.initAudio();
+    voice.unlockAudio();
     const demoDetection = createDemoDetection(btn.dataset.demo);
     if (!demoDetection) return;
     if (!appState.rafId) renderOverlayLoop();
@@ -795,7 +819,7 @@ DOM.demoButtons.forEach((btn) => {
 
 window.addEventListener('offline', () => {
   DOM.statusText.textContent = 'النت ضعيف، حاول تاني';
-  voice.speak('النت ضعيف، حاول تاني.', 'kids');
+  voice.speak('النت ضعيف، حاول تاني.');
 });
 
 window.addEventListener('online', () => {
@@ -806,6 +830,25 @@ window.addEventListener('online', () => {
 
 document.addEventListener('visibilitychange', () => {
   persistNow();
+  if (document.hidden) {
+    // Screen locked / app backgrounded: pause sonar beeps so phone stays silent in pocket
+    laser.stopSonarLoop();
+    return;
+  }
+  // Screen unlocked / returned to foreground: verify camera stream & resume cleanly
+  if (appState.screen === 'main' && !appState.rafId) {
+    renderOverlayLoop();
+  }
+  if (appState.cameraActive) {
+    if (!laser.videoTrack || laser.videoTrack.readyState === 'ended') {
+      handleCameraLost();
+    } else {
+      DOM.videoFeed.play().catch(() => {});
+      if (appState.phase === 'SCANNING') {
+        laser.startSonarLoop(() => appState.currentProximity, 1250);
+      }
+    }
+  }
 });
 window.addEventListener('pagehide', persistNow);
 window.addEventListener('beforeunload', () => {
