@@ -4,9 +4,9 @@
  *   with 12s timeout + 1 auto-retry after 400ms on 502/503 + fallback chain.
  * - Combined single round-trip: /api/identify can return { result, audio, timings } together,
  *   always returning text even if audio fails or times out.
- * - Voice (100% free, NO SalmaNeural):
+ * - Voice (100% free):
  *   1. Primary: Gemini 2.5 Flash TTS (Aoede, warm calm pace, 2.5s cap)
- *   2. Fast Cloud Fallback: ar-SA-ZariyahNeural (-9%, 96kbps) -> ar-EG-ShakirNeural (-9%, 96kbps)
+ *   2. Fast Cloud Fallback (parallel hedge + PoP cooldown): ar-SA-ZariyahNeural (-9%, 96kbps) -> ar-EG-ShakirNeural (-9%, 96kbps)
  * - Security: GEMINI_API_KEY secret_text only, strict CORS (https://lamsat-noor.web.app), Rate Limit.
  */
 
@@ -27,10 +27,10 @@ const MODEL_CHAIN = [
 ];
 
 const KIDS_SYSTEM_PROMPT = `أنت عين تطبيق "لمسة نور" للأطفال المكفوفين في مصر.
-عرّف أبرز شيء أو طعام في الصورة ولونه الحقيقي بجملتين دافئتين بالعامية المصرية البسيطة للطفل (بدون تشكيل تقيل).
-لو أداة حادة أو خطرة (سكين، مقص، موس، إبرة، ولاعة، دواء) اجعل isDanger=true واكتب في sentence: "خلي بالك يا بطل! ده شيء حاد، حطه بهدوء على الترابيزة ونادي ماما أو بابا."
-لو الصورة سودة تماماً أو حيطة فاضية اجعل hasObject=false.
-أعد JSON فقط بهذه الحقول بدقة وباختصار.`;
+عرّف أبرز شيء أو طعام في الصورة ولونه الحقيقي في sentence بجملتين قصيرتين دافئتين بالعامية المصرية البسيطة للطفل (حد أقصى 14 كلمة، بدون تشكيل تقيل)، واترك sensoryHint فاضي "".
+لو أداة حادة أو خطرة (سكين، مقص، موس، إبرة، ولاعة، دواء) اجعل isDanger=true واكتب في sentence: "خلي بالك يا بطل! ده شيء حاد، حطه بهدوء ونادي ماما أو بابا."
+لو الصورة سودة تماماً أو فاضية اجعل hasObject=false.
+أعد JSON فقط باختصار شديد.`;
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -52,19 +52,21 @@ const RESPONSE_SCHEMA = {
   ],
 };
 
-// Tier 1: Gemini TTS (Aoede, strict 2.5s budget)
+// Tier 1: Gemini TTS (Aoede, strict 2.5s budget + 10-min PoP cooldown on 429/timeout)
 const GEMINI_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 const GEMINI_TTS_VOICE = 'Aoede';
 const GEMINI_TTS_TIMEOUT_MS = 2500;
+const GEMINI_COOLDOWN_MS = 10 * 60 * 1000;
+const GEMINI_COOLDOWN_URL = 'https://lamsat-noor-tts-cache.internal/gemini-tts-cooldown-v14';
 
-// Tier 2: Clean fast Edge Neural voices (NO SalmaNeural!)
+// Tier 2: Clean fast Edge Neural voices (Zariyah -> Shakir, -9%, 96kbps)
 const EDGE_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const EDGE_GEC_VERSION = '2-143.0.3650.96';
 const EDGE_FALLBACK_VOICES = [
   { voice: 'ar-SA-ZariyahNeural', lang: 'ar-SA', rate: '-9%' },
   { voice: 'ar-EG-ShakirNeural', lang: 'ar-EG', rate: '-9%' },
 ];
-const EDGE_OUTPUT_FORMAT = 'audio-24khz-96kbitrate-mono-mp3';
+const EDGE_OUTPUT_FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
 const SWAP_FIRST_WORD = { swappedWord: 0xEF0569FB, swappedSum: 0x76F50F34, swappedProduct: 0xC3EFEA97 };
 const SWAP_SECOND_WORD = { swappedWord: 0xC31713DB, swappedSum: 0x1881CE3C, swappedProduct: 0x35BD1EC9 };
@@ -200,28 +202,29 @@ async function synthesizeGeminiTts(apiKey, text, timeoutMs = GEMINI_TTS_TIMEOUT_
       }),
     });
     if (res.status === 429) {
-      geminiTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
-      return null;
+      geminiTtsCooldownUntil = Date.now() + GEMINI_COOLDOWN_MS;
+      return { ok: false, cooldown: true };
     }
-    if (!res.ok) return null;
+    if (!res.ok) return { ok: false, cooldown: false };
     const json = await res.json();
     const inline = json?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-    if (!inline?.data) return null;
+    if (!inline?.data) return { ok: false, cooldown: false };
     const mime = String(inline.mimeType || '').toLowerCase();
     const rawBytes = base64ToUint8(inline.data);
-    if (rawBytes.byteLength < 400) return null;
+    if (rawBytes.byteLength < 400) return { ok: false, cooldown: false };
     if (mime.includes('audio/wav') || mime.includes('audio/mpeg')) {
-      return { bytes: rawBytes, contentType: mime.split(';')[0], engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
+      return { ok: true, bytes: rawBytes, contentType: mime.split(';')[0], engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
     }
     const rateMatch = /rate=(\d+)/.exec(mime);
     const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-    return { bytes: pcm16ToWav(rawBytes, sampleRate, 1), contentType: 'audio/wav', engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
+    return { ok: true, bytes: pcm16ToWav(rawBytes, sampleRate, 1), contentType: 'audio/wav', engine: 'gemini-tts', voice: GEMINI_TTS_VOICE };
   } catch (err) {
     if (err && err.name === 'AbortError') {
-      // Gemini TTS exceeded 2.5s budget -> route straight to fast Edge fallback for 5 min
-      geminiTtsCooldownUntil = Date.now() + 5 * 60 * 1000;
+      // Gemini TTS exceeded 2.5s budget -> route straight to fast Edge fallback for 10 min
+      geminiTtsCooldownUntil = Date.now() + GEMINI_COOLDOWN_MS;
+      return { ok: false, cooldown: true };
     }
-    return null;
+    return { ok: false, cooldown: false };
   } finally {
     clearTimeout(timer);
   }
@@ -299,7 +302,8 @@ function findSequence(haystack, needle) {
 
 const AUDIO_MARKER = new TextEncoder().encode('Path:audio\r\n');
 
-async function synthesizeEdgeVoice(text, cfg, timeoutMs = 3200, retryClock = true) {
+async function synthesizeEdgeVoice(text, cfg, timeoutMs = 3400, retryClock = true, externalSignal = null) {
+  if (externalSignal?.aborted) throw new Error('Aborted');
   const connId = randomHex(16);
   const requestId = randomHex(16);
   const gec = await generateSecMsGec();
@@ -307,19 +311,30 @@ async function synthesizeEdgeVoice(text, cfg, timeoutMs = 3200, retryClock = tru
     `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1` +
     `?TrustedClientToken=${EDGE_TRUSTED_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${EDGE_GEC_VERSION}&ConnectionId=${connId}`;
 
-  const resp = await fetch(wsHttpUrl, {
-    headers: {
-      Upgrade: 'websocket',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
-      Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-    },
-  });
+  const fetchCtrl = new AbortController();
+  const fetchTimer = setTimeout(() => fetchCtrl.abort(), Math.min(2200, timeoutMs));
+  const onExtAbort = () => fetchCtrl.abort();
+  externalSignal?.addEventListener('abort', onExtAbort, { once: true });
+  let resp;
+  try {
+    resp = await fetch(wsHttpUrl, {
+      signal: fetchCtrl.signal,
+      headers: {
+        Upgrade: 'websocket',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
+        Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+      },
+    });
+  } finally {
+    clearTimeout(fetchTimer);
+    externalSignal?.removeEventListener('abort', onExtAbort);
+  }
 
   if (resp.status === 403 && retryClock) {
     const serverDate = Date.parse(resp.headers.get('Date') || '');
     if (Number.isFinite(serverDate)) {
       edgeClockOffsetMs = serverDate - Date.now();
-      return synthesizeEdgeVoice(text, cfg, timeoutMs, false);
+      return synthesizeEdgeVoice(text, cfg, timeoutMs, false, externalSignal);
     }
   }
 
@@ -336,15 +351,19 @@ async function synthesizeEdgeVoice(text, cfg, timeoutMs = 3200, retryClock = tru
   const mp3 = await new Promise((resolve, reject) => {
     const audioChunks = [];
     let settled = false;
+    const onCancel = () => finish(new Error('Aborted'));
     const finish = (err, data) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onCancel);
       try { ws.close(1000, 'done'); } catch {}
       if (err) reject(err);
       else resolve(data);
     };
     const timer = setTimeout(() => finish(new Error('Edge TTS timeout')), timeoutMs);
+    if (externalSignal?.aborted) { finish(new Error('Aborted')); return; }
+    externalSignal?.addEventListener('abort', onCancel, { once: true });
     ws.addEventListener('message', (event) => {
       if (typeof event.data === 'string') {
         if (event.data.includes('Path:turn.end')) {
@@ -396,7 +415,23 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function synthesizeWithCache(text, apiKey, ctx, totalBudgetMs = 3500) {
+async function runEdgeFallbackChain(clean, budgetMs, signal = null) {
+  const t0 = Date.now();
+  for (const cfg of EDGE_FALLBACK_VOICES) {
+    if (signal?.aborted) return null;
+    const remaining = budgetMs - (Date.now() - t0);
+    if (remaining < 900) break;
+    try {
+      const res = await synthesizeEdgeVoice(clean, cfg, Math.min(3400, remaining), true, signal);
+      if (res) return res;
+    } catch {
+      // try next voice
+    }
+  }
+  return null;
+}
+
+async function synthesizeWithCache(text, apiKey, ctx, totalBudgetMs = 3600) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean || clean.length > MAX_TTS_TEXT_CHARS) return null;
 
@@ -423,22 +458,44 @@ async function synthesizeWithCache(text, apiKey, ctx, totalBudgetMs = 3500) {
     return item;
   }
 
-  // 3. Tier 1: Gemini TTS (Aoede) strictly capped at 2.5s
-  const start = Date.now();
-  let synth = await synthesizeGeminiTts(apiKey, clean, Math.min(GEMINI_TTS_TIMEOUT_MS, totalBudgetMs));
-
-  // 4. Tier 2: Fast clean Edge Neural voices (Zariyah -> Shakir, -9%, 96kbps, NEVER Salma!)
-  if (!synth) {
-    for (const cfg of EDGE_FALLBACK_VOICES) {
-      const remaining = totalBudgetMs - (Date.now() - start);
-      if (remaining < 900) break;
-      try {
-        synth = await synthesizeEdgeVoice(clean, cfg, Math.min(3000, remaining));
-        if (synth) break;
-      } catch {
-        // try next voice
-      }
+  // Check isolate + PoP-wide cooldown for Gemini TTS
+  const cooldownReq = new Request(GEMINI_COOLDOWN_URL, { method: 'GET' });
+  let inCooldown = !apiKey || Date.now() < geminiTtsCooldownUntil;
+  if (!inCooldown) {
+    const popCd = await edgeCache.match(cooldownReq);
+    if (popCd) {
+      inCooldown = true;
+      geminiTtsCooldownUntil = Date.now() + 60 * 1000;
     }
+  }
+
+  let synth = null;
+
+  if (!inCooldown) {
+    // 3. Parallel hedge: Gemini TTS (Aoede, 2.5s cap) raced alongside fast Edge Neural (Zariyah -9%)
+    // Gemini ALWAYS wins if it finishes within 2.5s; if it exceeds 2.5s or 429s, Zariyah is ready with ~0ms extra wait!
+    const edgeAbort = new AbortController();
+    const geminiPromise = synthesizeGeminiTts(apiKey, clean, Math.min(GEMINI_TTS_TIMEOUT_MS, totalBudgetMs));
+    const edgePromise = runEdgeFallbackChain(clean, Math.min(3500, totalBudgetMs), edgeAbort.signal).catch(() => null);
+
+    const gemRes = await geminiPromise;
+    if (gemRes && gemRes.ok) {
+      edgeAbort.abort();
+      synth = { bytes: gemRes.bytes, contentType: gemRes.contentType, engine: gemRes.engine, voice: gemRes.voice };
+    } else {
+      if (gemRes?.cooldown && ctx && typeof ctx.waitUntil === 'function') {
+        ctx.waitUntil(
+          edgeCache.put(
+            cooldownReq,
+            new Response('1', { status: 200, headers: { 'Cache-Control': `public, max-age=${Math.floor(GEMINI_COOLDOWN_MS / 1000)}` } })
+          )
+        );
+      }
+      synth = await edgePromise;
+    }
+  } else {
+    // 4. Direct fast clean Edge Neural voices (Zariyah -> Shakir, -9%, 96kbps)
+    synth = await runEdgeFallbackChain(clean, totalBudgetMs);
   }
 
   if (!synth) return null;
@@ -519,7 +576,7 @@ async function callSingleVisionModel(apiKey, modelSpec, imageBase64, mimeType, t
     responseMimeType: 'application/json',
     responseSchema: RESPONSE_SCHEMA,
     temperature: 0.15,
-    maxOutputTokens: 175,
+    maxOutputTokens: 145,
   };
   if (modelSpec.thinkingConfig) {
     generationConfig.thinkingConfig = modelSpec.thinkingConfig;
@@ -694,17 +751,20 @@ export default {
       const { result, model } = await callVisionUpstream(apiKey, imageBase64, mimeType);
       const geminiMs = Date.now() - gStart;
 
+      // Enforce crisp 2-sentence Egyptian reply (keeps TTS fast & natural)
+      if (result && !result.isDanger) {
+        result.sensoryHint = '';
+      }
+
       // Single round-trip TTS: synthesize spoken reply inline, never failing text if TTS fails
       let audio = null;
       let ttsMs = 0;
-      const spokenText = result?.hasObject
-        ? (result.isDanger ? result.sentence : [result.sentence, result.sensoryHint].filter(Boolean).join(' '))
-        : '';
+      const spokenText = result?.hasObject ? String(result.sentence || '').trim() : '';
 
       if (includeAudio && spokenText) {
         const tStart = Date.now();
         try {
-          const synth = await synthesizeWithCache(spokenText, apiKey, ctx, 3200);
+          const synth = await synthesizeWithCache(spokenText, apiKey, ctx, 3600);
           if (synth) {
             audio = {
               base64: uint8ToBase64(synth.bytes),
