@@ -1,6 +1,6 @@
 /**
  * لمسة نور — Fast Secure Cloudflare Worker Proxy (/api/identify & /api/tts)
- * - Fast Vision: gemini-3.1-flash-lite (thinkingLevel minimal, lean JSON, maxOutputTokens 175)
+ * - Fast Vision: gemini-3.1-flash-lite (thinkingLevel minimal, lean JSON, maxOutputTokens 190)
  *   with 12s timeout + 1 auto-retry after 400ms on 502/503 + fallback chain.
  * - Combined single round-trip: /api/identify can return { result, audio, timings } together,
  *   always returning text even if audio fails or times out.
@@ -576,7 +576,7 @@ async function callSingleVisionModel(apiKey, modelSpec, imageBase64, mimeType, t
     responseMimeType: 'application/json',
     responseSchema: RESPONSE_SCHEMA,
     temperature: 0.15,
-    maxOutputTokens: 145,
+    maxOutputTokens: 190,
   };
   if (modelSpec.thinkingConfig) {
     generationConfig.thinkingConfig = modelSpec.thinkingConfig;
